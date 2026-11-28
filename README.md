@@ -523,7 +523,7 @@ recipes for curl, Python, Node-RED, Home Assistant and Grafana, is in
 
 | Endpoint | Returns |
 | -------- | ------- |
-| `/api/heartbeat/status` | receiver on, broker connected, nodes seen, rejected messages |
+| `/api/heartbeat/status` | receiver on, healthy or why not (reason, since when, last error), self-repairs, nodes seen, rejected messages |
 | `/api/heartbeat/nodes` | per node: status, last heartbeat, since, last will time, agent version |
 | `/api/heartbeat/minutes?since=<unix>` | per node, the minutes with a verified heartbeat |
 | `/api/heartbeat/events?since=<unix>` | status changes, oldest first |
@@ -851,7 +851,7 @@ services:
     networks:
       - sense-hive-network
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/status')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -883,7 +883,7 @@ services:
     networks:
       - sense-hive-network
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/status')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health')"]
       interval: 30s
       timeout: 10s
       retries: 3

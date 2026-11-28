@@ -319,10 +319,29 @@ every node needs a new join token.
 ### `GET /api/heartbeat/status`
 
 ```json
-{"enabled": true, "connected": true, "rejected": 12, "nodes": 4}
+{"enabled": true, "healthy": true, "connected": true, "loop_alive": true, "reason": "",
+ "down_since": null, "down_seconds": 0, "failing": false, "last_message_at": 1795600000.4,
+ "last_error": "", "last_error_at": null, "errors": 0, "recoveries": 0, "last_recovery_at": null,
+ "rejected": 12, "flooded": 0, "nodes": 4, "incidents": []}
 ```
 
 `rejected` counts messages dropped as not authentic, stale or replayed.
+
+**When the receiver is down** (`healthy: false`), `reason` says why: the broker refused or
+dropped the connection, the MQTT network loop stopped, or it is connected but has heard no
+node for `HEARTBEAT_QUIET_SECONDS` (300). The receiver repairs itself:
+
+- A message that cannot be stored (for example a locked database right after a host
+  reboot) is retried, then counted in `errors` with `last_error`. It never stops the
+  receiver. Before 1.8.3, one such error stopped the MQTT loop until SenseHive restarted.
+- After `HEARTBEAT_RECOVER_SECONDS` (60) down, the watchdog replaces the MQTT client and
+  subscribes again, pausing 30 s, 60 s, ... up to 15 minutes between attempts.
+- Every problem and repair is printed to the log and kept in `incidents` (newest first,
+  the last 500 in the database).
+- After `HEARTBEAT_UNHEALTHY_SECONDS` (300) down, `GET /api/health` answers 503 with the
+  reason, so Docker marks the container unhealthy and monitoring sees it. EdgeShell reads
+  this endpoint, alerts its admins with the reason, and counts uptime from VPN and SSH
+  meanwhile.
 
 ### `GET /api/heartbeat/nodes`
 

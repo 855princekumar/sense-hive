@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.8.3 (unreleased)
+
+**The heartbeat receiver heals itself and says why it is down**
+- Fixed: one error while storing a heartbeat (a locked database right after a host reboot)
+  ended the MQTT network thread. The receiver then heard nothing until SenseHive restarted,
+  while the container stayed "healthy". Now such a message is retried, then counted and
+  reported, and the MQTT client never lets a callback error end its loop.
+- A watchdog finds a dead MQTT loop, a lost connection or a subscription that has heard no
+  node for 5 minutes, and rebuilds the client (pauses grow from 30 s to 15 minutes).
+- `GET /api/heartbeat/status` now says `healthy`, the `reason`, `down_since`, the last
+  error, `recoveries` and the recent `incidents` (kept in the database).
+- `GET /api/health` answers 503 with the reason once the receiver has been down for
+  5 minutes, and the Docker health checks (image and compose files) now use it, so
+  `docker ps` shows the container unhealthy. Settings: `HEARTBEAT_RECOVER_SECONDS`,
+  `HEARTBEAT_QUIET_SECONDS`, `HEARTBEAT_UNHEALTHY_SECONDS` ([docs](docs/HEARTBEAT.md)).
+- The dashboard's MQTT watchdog logs why a reconnect failed instead of hiding it.
+
 ## 1.8.2 (2026-10-20)
 
 **Docs with real screenshots and output**

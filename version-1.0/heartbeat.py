@@ -27,6 +27,20 @@ Settings (environment)
     HEARTBEAT_MIN_SPACING   seconds a node must leave between heartbeats (2);
                             faster ones are dropped, so a stolen node key cannot
                             flood the history
+    HEARTBEAT_RECOVER_SECONDS
+                            the receiver rebuilds its MQTT connection when it has been
+                            down (disconnected, or its network loop stopped) this long (60)
+    HEARTBEAT_QUIET_SECONDS connected, but not one message from any node for this long while
+                            nodes are known: the subscription is rebuilt (300; 0 turns it off)
+    HEARTBEAT_UNHEALTHY_SECONDS
+                            /api/health answers 503 (Docker marks the container unhealthy)
+                            once the receiver has been down this long (300)
+
+Self-healing: a message that cannot be stored never stops the receiver (it is
+retried, then counted and reported); a dead MQTT loop, a lost connection or a
+silent subscription is rebuilt by the watchdog, with growing pauses. Every
+incident is printed, kept in hb_incidents and shown in /api/heartbeat/status
+(healthy, reason, down_since, last_error, recoveries, incidents).
 """
 import base64
 import csv
@@ -38,6 +52,7 @@ import secrets
 import io
 import math
 import os
+import sqlite3
 import threading
 import time
 
@@ -173,6 +188,20 @@ class Receiver:
         self.rejected = 0
         self.flooded = 0
         self.last_rx = {}
+        # health: why the receiver is not working, since when, and what it did about it
+        self.recover_after = max(_int('HEARTBEAT_RECOVER_SECONDS', 60), 5)
+        self.quiet_after = max(_int('HEARTBEAT_QUIET_SECONDS', 300), 0)
+        self.unhealthy_after = max(_int('HEARTBEAT_UNHEALTHY_SECONDS', 300), 0)
+        self.started_at = None
+        self.down_since = None
+        self.reason = 'not started'
+        self.last_message_at = None
+        self.last_error, self.last_error_at, self.errors = '', None, 0
+        self.recoveries, self.last_recovery_at, self.next_recovery_at, self.backoff = 0, None, 0, 0
+        self._factory = None
+        self.ever_connected = False
+        self.connected_at = 0
+        self.quiet_strikes = 0        # quiet rebuilds in a row: each waits twice as long (an idle fleet)
 
     @property
     def enabled(self):
@@ -202,6 +231,8 @@ class Receiver:
             for stmt in SCHEMA:
                 conn.execute(stmt)
             cols = {r[1] for r in conn.execute('PRAGMA table_info(hb_nodes)')}
+            conn.execute('CREATE TABLE IF NOT EXISTS hb_incidents (at REAL NOT NULL, kind TEXT NOT NULL, '
+                         'detail TEXT NOT NULL)')
             for col in ('binned_at', 'came_back_at'):          # the recycle bin (1.7)
                 if col not in cols:
                     conn.execute(f'ALTER TABLE hb_nodes ADD COLUMN {col} REAL')
@@ -245,7 +276,55 @@ class Receiver:
                 conn.execute('INSERT INTO hb_events (name, status, at) VALUES (?, ?, ?)', (name, status, self.clock()))
             conn.commit()
 
+    def _save_retrying(self, name, status_changed, body):
+        """Store one verified message. A locked database (another writer, recovery after an
+        unclean shutdown) is waited out a few times before the message is given up."""
+        for pause in (0.2, 0.5, 1.0, None):
+            try:
+                return self._save(name, status_changed, body)
+            except sqlite3.OperationalError as e:
+                if pause is None or 'locked' not in str(e).lower():
+                    raise
+                time.sleep(pause)
+
+    def incident(self, kind, detail):
+        """Report what went wrong or what was done: printed, kept (last 500) and served."""
+        detail = str(detail)[:300]
+        print(f'heartbeat receiver: {kind}: {detail}', flush=True)
+        try:
+            with self.db() as conn:
+                conn.execute('INSERT INTO hb_incidents (at, kind, detail) VALUES (?, ?, ?)', (self.clock(), kind, detail))
+                conn.execute('DELETE FROM hb_incidents WHERE rowid NOT IN '
+                             '(SELECT rowid FROM hb_incidents ORDER BY at DESC, rowid DESC LIMIT 500)')
+                conn.commit()
+        except Exception:                           # nosec B110 - the print above is the report of last resort
+            pass
+
+    def incidents(self, limit=20):
+        try:
+            with self.db() as conn:
+                rows = conn.execute('SELECT at, kind, detail FROM hb_incidents ORDER BY at DESC, rowid DESC LIMIT ?',
+                                    (limit,)).fetchall()
+            return [{'at': iso(r['at']), 'kind': r['kind'], 'detail': r['detail']} for r in rows]
+        except Exception:
+            return []
+
     # ------------------------------------------------------------------ messages
+    def on_message(self, topic, payload):
+        """The MQTT callback. Nothing raised here may reach the MQTT library: in paho 2 an
+        exception in a callback ends its network thread, and the receiver would hear nothing
+        again until a restart (what happened after a host reboot in November 2026)."""
+        self.last_message_at = self.clock()
+        self.quiet_strikes = 0
+        try:
+            return self.handle(topic, payload)
+        except Exception as e:
+            self.errors += 1
+            self.last_error, self.last_error_at = f'{type(e).__name__}: {e}'[:300], self.clock()
+            if self.errors <= 3 or self.errors % 100 == 0:     # reported, but a broken disk does not flood the log
+                self.incident('message not stored', f'{self.last_error} ({self.errors} so far)')
+            return False
+
     def handle(self, topic, payload):
         """One MQTT message. Anything not authentic, fresh and for us is dropped
         silently (and counted): strangers on a public broker get no feedback."""
@@ -268,7 +347,7 @@ class Receiver:
             if body['k'] == 'hb':                   # spacing is measured between heartbeats only
                 self.last_rx[body['n']] = now
             after = self.tracker.status(body['n'], now=now, stale_after=self.stale)
-            self._save(body['n'], before != after, body)
+            self._save_retrying(body['n'], before != after, body)
         return True
 
     # ------------------------------------------------------------------ MQTT
@@ -291,7 +370,17 @@ class Receiver:
         """Connect and keep the subscriptions current (daemon threads)."""
         if not self.enabled:
             return
-        c = client_factory()
+        self._factory = client_factory
+        self.started_at = self.clock()
+        self._connect()
+        threading.Thread(target=self._housekeeping, daemon=True, name='heartbeat-housekeeping').start()
+
+    def _connect(self):
+        c = self._factory()
+        try:
+            c.suppress_exceptions = True    # paho 2: a callback error is logged, never ends the loop
+        except AttributeError:
+            pass
         if _flag('HEARTBEAT_TLS', True):
             c.tls_set()
         user = os.getenv('HEARTBEAT_BROKER_USERNAME', '').strip()
@@ -299,36 +388,131 @@ class Receiver:
             c.username_pw_set(user, os.getenv('HEARTBEAT_BROKER_PASSWORD', ''))
 
         def on_connect(client, userdata, flags, rc, *rest):
-            self.connected = (getattr(rc, 'value', rc) or 0) == 0
+            if client is not self.client:   # an old client being replaced
+                return
+            code = getattr(rc, 'value', rc) or 0
+            self.connected = code == 0
             self.windows = set()
-            self.resubscribe()
+            if self.connected:
+                if self.ever_connected and self.down_since is not None:
+                    self.incident('restored', f'connected again after {round(self.clock() - self.down_since)} s '
+                                              f'(was: {self.reason})')
+                self.ever_connected = True
+                self.down_since, self.reason, self.backoff = None, '', 0
+                self.connected_at = self.clock()
+                self.resubscribe()
+            else:
+                self._down(f'the broker refused the connection: {rc}')
 
         def on_disconnect(client, userdata, *args):
+            if client is not self.client:
+                return
             self.connected = False
+            rc = args[1] if len(args) >= 2 else (args[0] if args else '')     # paho 2 API, or 1
+            self._down(f'disconnected from the broker ({rc})')
 
         c.on_connect, c.on_disconnect = on_connect, on_disconnect
-        c.on_message = lambda client, userdata, msg: self.handle(msg.topic, msg.payload)
+        c.on_message = lambda client, userdata, msg: self.on_message(msg.topic, msg.payload)
         c.reconnect_delay_set(min_delay=2, max_delay=60)
-        self.client = c
+        self.client, self.connected = c, False
+        if self.down_since is None:
+            self._down('connecting to the broker')
+        host, port = os.getenv('HEARTBEAT_BROKER', 'broker.hivemq.com'), _int('HEARTBEAT_PORT', 8883)
         try:
-            c.connect_async(os.getenv('HEARTBEAT_BROKER', 'broker.hivemq.com'), _int('HEARTBEAT_PORT', 8883), 30)
+            c.connect_async(host, port, 30)
         except AttributeError:
-            c.connect(os.getenv('HEARTBEAT_BROKER', 'broker.hivemq.com'), _int('HEARTBEAT_PORT', 8883), 30)
+            try:
+                c.connect(host, port, 30)
+            except OSError as e:
+                self._down(f'cannot reach {host}:{port}: {type(e).__name__}: {e}')
         c.loop_start()
-        threading.Thread(target=self._housekeeping, daemon=True, name='heartbeat-housekeeping').start()
+
+    def _down(self, reason):
+        if self.down_since is None:
+            self.down_since = self.clock()
+        self.reason = reason
+
+    def loop_alive(self):
+        """Whether the client's network thread runs (paho keeps it in `_thread`)."""
+        t = getattr(self.client, '_thread', None)
+        return t is not None and t.is_alive() if hasattr(self.client, '_thread') else True
+
+    def check(self):
+        """The watchdog: find out why heartbeats would not arrive and repair it."""
+        if not self.enabled or self.client is None:
+            return
+        now = self.clock()
+        if not self.loop_alive():
+            self.connected = False
+            self._down('the MQTT network loop stopped' + (f' (last error: {self.last_error})' if self.last_error else ''))
+        elif self.connected and self.quiet_after and self.tracker.nodes \
+                and now - max(self.last_message_at or 0, self.connected_at) > self.quiet_after * 2 ** min(self.quiet_strikes, 6):
+            self.quiet_strikes += 1
+            quiet = round(now - max(self.last_message_at or 0, self.connected_at))
+            self._down(f'connected, but no message from any node for {quiet} s')
+            self.connected = False
+        if self.connected or self.down_since is None:
+            return
+        if now - self.down_since >= self.recover_after and now >= self.next_recovery_at:
+            self.recover()
+
+    def recover(self):
+        """Replace the MQTT client: stop the old one (whatever state it is in), connect anew."""
+        why = self.reason
+        old = self.client
+        try:
+            old.loop_stop()
+        except Exception:                           # nosec B110 - a dead loop may not stop cleanly
+            pass
+        try:
+            old.disconnect()
+        except Exception:                           # nosec B110
+            pass
+        self.recoveries += 1
+        self.last_recovery_at = self.clock()
+        self.backoff = min(max(self.backoff * 2, 30), 900)       # 30 s, 60 s, ... at most 15 minutes
+        self.next_recovery_at = self.clock() + self.backoff
+        self.incident('recovering', f'rebuilding the MQTT connection (#{self.recoveries}): {why}')
+        try:
+            self._connect()
+        except Exception as e:
+            self.client = old
+            self._down(f'could not rebuild the connection: {type(e).__name__}: {e}')
+
+    def health(self):
+        """What /api/heartbeat/status and /api/health report."""
+        now = self.clock()
+        down_for = round(now - self.down_since) if self.down_since is not None else 0
+        healthy = (not self.enabled) or (self.connected and self.loop_alive())
+        return {
+            'enabled': self.enabled, 'healthy': healthy, 'connected': self.connected,
+            'loop_alive': self.loop_alive() if self.client is not None else False,
+            'reason': '' if healthy else self.reason,
+            'down_since': self.down_since if not healthy else None,
+            'down_seconds': down_for if not healthy else 0,
+            'failing': bool(self.enabled and not healthy and down_for >= self.unhealthy_after),
+            'last_message_at': self.last_message_at,
+            'last_error': self.last_error, 'last_error_at': self.last_error_at, 'errors': self.errors,
+            'recoveries': self.recoveries, 'last_recovery_at': self.last_recovery_at,
+        }
 
     def _housekeeping(self):
         last_prune = 0
         while True:
             time.sleep(20)
             try:
-                self.resubscribe()
+                self.check()
+            except Exception as e:
+                print(f'heartbeat watchdog: {type(e).__name__}: {e}', flush=True)
+            try:
+                if self.connected:
+                    self.resubscribe()
                 self.refresh_silent()
                 if time.time() - last_prune > 3600:
                     self.prune()
                     last_prune = time.time()
             except Exception as e:
-                print(f'heartbeat housekeeping: {type(e).__name__}')
+                print(f'heartbeat housekeeping: {type(e).__name__}: {e}', flush=True)
 
     def refresh_silent(self):
         """Record nodes that went silent (no heartbeat and no will)."""
@@ -599,8 +783,8 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
     def heartbeat_status():
         if not allowed():
             return jsonify({'error': 'Authentication required'}), 401
-        return jsonify({'enabled': rx.enabled, 'connected': rx.connected, 'rejected': rx.rejected,
-                        'flooded': rx.flooded, 'nodes': len(rx.tracker.nodes)})
+        return jsonify(dict(rx.health(), rejected=rx.rejected, flooded=rx.flooded, nodes=len(rx.tracker.nodes),
+                            incidents=rx.incidents()))
 
     @app.route('/api/heartbeat/join', methods=['GET', 'POST'])
     def heartbeat_join():
