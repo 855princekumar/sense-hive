@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.8.3 (unreleased)
+## 1.8.3 (2026-11-28)
 
 **The heartbeat receiver heals itself and says why it is down**
 - Fixed: one error while storing a heartbeat (a locked database right after a host reboot)

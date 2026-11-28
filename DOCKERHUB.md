@@ -34,7 +34,8 @@ under **Settings**.
 | `latest` | Latest release, multi-arch (amd64 + arm64) |
 | `demo` | The public demo in one container: SenseHive from `main`, a private broker, heartbeat agents, a PowerPulse node and an emulated fleet (amd64). `docker run -p 10000:10000 -e PORT=10000 devprincekumar/sense-hive:demo`, or try it live: https://sense-hive-latest.onrender.com |
 | `edge` | The `main` branch, multi-arch, not a release |
-| `1.8.2`, `1.8` | SenseHive 1.8.2, multi-arch |
+| `1.8.3`, `1.8` | SenseHive 1.8.3, multi-arch |
+| `1.8.2` | SenseHive 1.8.2 |
 | `1.7.0`, `1.7` | SenseHive 1.7.0 |
 | `1.6.1`, `1.6` | SenseHive 1.6.1 |
 | `1.6.0` | SenseHive 1.6.0 |
@@ -71,6 +72,11 @@ Apple Silicon). Docker picks the right architecture automatically.
 Watch the 3-minute demo: https://www.youtube.com/watch?v=sgDQT8vRx-k
 
 https://sense-hive-latest.onrender.com (sign in as `admin` / `admin123`): an emulated fleet, four real heartbeat agents and a PowerPulse node on a private broker. It is the `demo` tag above.
+
+## What's new in 1.8.3
+
+- The heartbeat receiver heals itself: a heartbeat that cannot be stored (a locked database after a reboot) no longer stops it, and a watchdog rebuilds a dead, lost or silent MQTT connection.
+- `/api/heartbeat/status` says why it is down (reason, since when, last error, repairs, incidents); `/api/health` answers 503 after 5 minutes down and the image's health check uses it.
 
 ## What's new in 1.8.2
 
