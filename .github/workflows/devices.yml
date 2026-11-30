@@ -32,7 +32,7 @@ env:
 jobs:
   powerpulse:
     name: PowerPulse end to end (simulated node, real broker)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04          # pinned: 26.04 runners lack Python 3.9 and Playwright 1.55
     services:
       mosquitto:
         image: eclipse-mosquitto:1.6           # accepts anonymous clients on 1883 without a config file
@@ -96,7 +96,7 @@ jobs:
     name: PowerPulse firmware on a simulated ESP32 (Wokwi)
     # Simulation minutes are limited: main, weekly and on demand, not every pull request
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04          # pinned: 26.04 runners lack Python 3.9 and Playwright 1.55
     env:
       WOKWI_CLI_TOKEN: ${{ secrets.WOKWI_CLI_TOKEN }}
     steps:

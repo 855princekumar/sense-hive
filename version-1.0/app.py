@@ -15,7 +15,7 @@ import queue
 import pytz
 from functools import wraps
 
-__version__ = '1.8.2'
+__version__ = '1.8.3'
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(BASE_DIR, 'templates')
@@ -670,8 +670,8 @@ def mqtt_watchdog():
             print("🔄 Attempting to reconnect MQTT...")
             try:
                 mqtt_client.reconnect()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"❌ MQTT reconnect failed: {type(e).__name__}: {e}")
 
 # Every script comes from SenseHive itself (version-1.0/static, built ahead of
 # time, no CDN): the policy refuses any other script, so a compromised
@@ -719,10 +719,17 @@ def ingress_auto_login():
 def health():
     """Health check endpoint - NO AUTH REQUIRED"""
     out = {'status': 'healthy', 'mqtt_connected': mqtt_connected, 'timestamp': datetime.now().isoformat()}
+    hb = heartbeat_receiver.health()
+    if hb['enabled']:
+        # the heartbeat receiver is what fleets rely on: a long outage makes the container
+        # unhealthy (docker ps, monitoring), with the reason in the answer
+        out['heartbeat'] = {'healthy': hb['healthy'], 'reason': hb['reason'], 'down_seconds': hb['down_seconds']}
+        if hb['failing']:
+            out['status'] = 'unhealthy'
     # The exact version helps an attacker pick an exploit: shown only to users and tools that signed in.
     if 'logged_in' in session or heartbeat_receiver.token_ok(request.headers.get('Authorization', '')):
         out['version'] = __version__
-    return jsonify(out)
+    return jsonify(out), (503 if out['status'] != 'healthy' else 200)
 
 
 @app.route('/api/status')

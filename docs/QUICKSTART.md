@@ -41,7 +41,7 @@ docker run -d --name sensehive --restart unless-stopped -p 5000:5000 \
 - `DEFAULT_BROKER_HOST` is your broker (`host.docker.internal` for one on the same machine,
   with `--add-host host.docker.internal:host-gateway` on Linux). Leave both broker variables
   out to choose the broker later in **Settings**.
-- `:1.8` follows the 1.8 releases; pin one (`:1.8.2`) to change only when you choose; `:latest` follows every release.
+- `:1.8` follows the 1.8 releases; pin one (`:1.8.3`) to change only when you choose; `:latest` follows every release.
 
 Open **http://localhost:5000**, sign in as `admin` with your password.
 
