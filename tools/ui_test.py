@@ -440,7 +440,8 @@ def run_interactions(pw, base, rep, label, w, h, scale):
     bad = page.locator('#hbBrokers .hb-broker[data-state="down"]')
     rep.check(f'{label}: a connected broker says so in words, with host:port, messages and last message',
               good.count() == 1 and 'connected' in good.inner_text() and 'not connected' not in good.inner_text()
-              and 'mqtt-a.example.com:8883' in good.inner_text() and '1234' in good.inner_text()
+              and re.search(r'(^|\s)mqtt-a\.example\.com:8883\b', good.inner_text()) is not None
+              and '1234' in good.inner_text()
               and 'ago' in good.inner_text(), good.inner_text() if good.count() else panel[:200], page)
     rep.check(f'{label}: a broker that is down says "not connected" and why',
               bad.count() == 1 and 'not connected' in bad.inner_text()
