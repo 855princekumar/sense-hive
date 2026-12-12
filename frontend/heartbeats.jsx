@@ -458,6 +458,58 @@
         );
     }
 
+    // ------------------------------------------------------------- brokers
+    // One row per heartbeat broker from /api/heartbeat/status: never a login (the API
+    // has none). The state is written out in words; the dot only repeats it.
+    function since(sec) {
+        if (sec == null) return 'never';
+        if (sec < 60) return sec + ' s ago';
+        if (sec < 3600) return Math.round(sec / 60) + ' min ago';
+        if (sec < 86400) return Math.round(sec / 3600) + ' h ago';
+        return Math.round(sec / 86400) + ' d ago';
+    }
+    function Brokers({ status, cardBg, borderClass }) {
+        const list = (status && status.brokers) || [];
+        if (!list.length) return null;
+        const up = list.filter((b) => b.healthy).length;
+        return (
+            <section id="hbBrokers" aria-labelledby="hbBrokersTitle" className={`${cardBg} border ${borderClass} rounded-xl px-4 py-3 text-sm`}>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
+                    <h2 id="hbBrokersTitle" className="font-semibold">Brokers</h2>
+                    <span className="text-gray-500">{up} of {list.length} connected</span>
+                    <span className="text-gray-500 ml-auto whitespace-nowrap" title="Messages heard again over another broker, counted once">
+                        Duplicates: {status.duplicates || 0}
+                    </span>
+                </div>
+                <ul className="space-y-2">
+                    {list.map((b, i) => {
+                        const ok = b.healthy;
+                        const state = ok ? 'connected' : 'not connected';
+                        return (
+                            <li key={i} className={`hb-broker border-t ${borderClass} pt-2 first:border-t-0 first:pt-0`} data-state={ok ? 'connected' : 'down'}>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <span className="font-medium break-all min-w-0">{b.name}</span>
+                                    <span className="font-mono text-xs text-gray-500 break-all min-w-0">
+                                        {b.host}:{b.port}{b.transport === 'websockets' ? ' (websockets)' : ''}{b.tls ? ' TLS' : ''}
+                                    </span>
+                                    <span className={`hb-broker-state inline-flex items-center gap-1.5 font-semibold whitespace-nowrap ${ok ? 'text-green-600' : 'text-red-500'}`}>
+                                        <span aria-hidden="true" className={`w-2 h-2 rounded-full ${ok ? 'bg-green-500' : 'bg-red-500'}`} />{state}
+                                    </span>
+                                </div>
+                                {!ok && b.reason && <p className="hb-broker-reason text-xs text-gray-500 break-words mt-0.5">Reason: {b.reason}</p>}
+                                <dl className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-gray-500 mt-1">
+                                    <div className="whitespace-nowrap"><dt className="inline">Last message: </dt><dd className="inline">{since(b.last_message_seconds)}</dd></div>
+                                    {b.messages != null && <div className="whitespace-nowrap"><dt className="inline">Messages since start: </dt><dd className="inline">{b.messages}</dd></div>}
+                                    {b.duplicates != null && <div className="whitespace-nowrap"><dt className="inline">Duplicates: </dt><dd className="inline">{b.duplicates}</dd></div>}
+                                </dl>
+                            </li>
+                        );
+                    })}
+                </ul>
+            </section>
+        );
+    }
+
     // ------------------------------------------------------------- view
     function HeartbeatsView({ darkMode, cardBg, borderClass }) {
         const [info, setInfo] = useState(null);
@@ -469,8 +521,10 @@
         const [bin, setBin] = useState({ nodes: [], days: 30 });
         const [binOpen, setBinOpen] = useState(false);
         const [joinOpen, setJoinOpen] = useState(false);
+        const [status, setStatus] = useState(null);
         const load = useCallback(() => {
             fetch('api/heartbeat/nodes').then((r) => r.json()).then(setInfo).catch(() => {});
+            fetch('api/heartbeat/status').then((r) => r.ok ? r.json() : null).then(setStatus).catch(() => {});
             fetch('api/heartbeat/bin').then((r) => r.ok ? r.json() : null).then((d) => d && setBin(d)).catch(() => {});
         }, []);
         useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [load]);
@@ -538,6 +592,8 @@
                         )}
                     </button>
                 </div>
+
+                {info.enabled && <Brokers status={status} cardBg={cardBg} borderClass={borderClass} />}
 
                 {nodes.length === 0 ? (
                     <div className="text-center py-16 text-gray-500">

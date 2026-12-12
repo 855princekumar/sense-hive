@@ -550,6 +550,8 @@ HEARTBEAT_BROKERS='[{"host": "broker.hivemq.com", "port": 8883, "tls": true, "na
 
 This is safe on public brokers: every message is sealed with AES-GCM under its node's own key
 and the topics change every 10 minutes, so a broker only ever sees ciphertext.
+The **Heartbeats** page has a **Brokers** panel: per broker, connected or not (and why), the
+last message, messages since start and duplicates.
 
 ---
 

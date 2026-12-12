@@ -121,6 +121,13 @@ HB_NODES = [('gateway-01', 'online', 0, 1.2), ('pi-node-2', 'online', 0, 1.2),
             ('mini-pc', 'offline', 900, 1.1),
             ('plant-east-gate-sensor-hub-panel-with-a-long-name', 'silent', 400, 1.1),
             ('old-pump-node', 'offline', 3 * 3600, 1.0)]
+# Two heartbeat brokers (HEARTBEAT_BROKERS): one hears the fleet, one is down. The login
+# must never reach the page.
+BROKER_LOGIN = ('hb-user-' + os.urandom(3).hex(), 'hb-pass-' + os.urandom(6).hex())
+BROKERS = [{'name': 'primary', 'host': 'mqtt-a.example.com', 'port': 8883, 'tls': True,
+            'username': BROKER_LOGIN[0], 'password': BROKER_LOGIN[1]},
+           {'name': 'standby-broker-in-the-second-data-centre', 'host': 'mqtt-b.example.com', 'port': 443,
+            'tls': True, 'transport': 'websockets', 'path': '/mqtt'}]
 NO_BEATS = {'old-pump-node'}            # went offline before heartbeat history was kept
 SECURE = {}                              # the seeded secure key (ADR 0009)
 
@@ -174,6 +181,13 @@ def seed(app):
         conn.commit()
     app.heartbeat_receiver.init_db()
     app.heartbeat_receiver.tracker.nodes.clear()        # statuses from the table, not a live tracker
+    # broker health as the Brokers panel shows it (no MQTT here: the links are set by hand)
+    up, down = app.heartbeat_receiver.links
+    up.client, up.connected = type('Client', (), {})(), True
+    up.last_message_at, up.messages, up.duplicates = now - 4, 1234, 0
+    down.connected, down.down_since, down.reason = False, now - 600, 'disconnected from the broker (7)'
+    down.last_message_at, down.messages, down.duplicates = now - 900, 567, 89
+    app.heartbeat_receiver.duplicates = 89
 
     # Secure topics: two keys, one used by a device (its topic found by itself), one still pending
     made = app.secure_topics.generate(2, 'pump-house')
@@ -417,6 +431,24 @@ def run_interactions(pw, base, rep, label, w, h, scale):
     rep.check(f'{label}: the view fades in fully', opacity == '1', opacity, page)
     rows = page.locator('#hbTable tbody tr').count()
     rep.check(f'{label}: the heartbeats view lists every node', rows == len(HB_NODES), rows, page)
+    # Brokers panel: one row each, state in words (not colour alone), the reason, counts, never a login
+    page.wait_for_selector('#hbBrokers .hb-broker')
+    panel = page.inner_text('#hbBrokers')
+    rep.check(f'{label}: the brokers panel lists every broker', page.locator('#hbBrokers .hb-broker').count() == len(BROKERS),
+              panel[:200], page)
+    good = page.locator('#hbBrokers .hb-broker[data-state="connected"]')
+    bad = page.locator('#hbBrokers .hb-broker[data-state="down"]')
+    rep.check(f'{label}: a connected broker says so in words, with host:port, messages and last message',
+              good.count() == 1 and 'connected' in good.inner_text() and 'not connected' not in good.inner_text()
+              and 'mqtt-a.example.com:8883' in good.inner_text() and '1234' in good.inner_text()
+              and 'ago' in good.inner_text(), good.inner_text() if good.count() else panel[:200], page)
+    rep.check(f'{label}: a broker that is down says "not connected" and why',
+              bad.count() == 1 and 'not connected' in bad.inner_text()
+              and 'disconnected from the broker' in bad.inner_text() and 'ago' in bad.inner_text(),
+              bad.inner_text() if bad.count() else panel[:200], page)
+    rep.check(f'{label}: the brokers panel counts duplicates', 'Duplicates: 89' in panel, panel[:200], page)
+    rep.check(f'{label}: the brokers panel never shows a broker login',
+              BROKER_LOGIN[0] not in page.content() and BROKER_LOGIN[1] not in page.content(), '', page)
     for state in ('online', 'offline', 'silent'):
         rep.check(f'{label}: a {state} heartbeat node is shown', page.locator(f'.hb-state[data-state="{state}"]').count() >= 1, '', page)
     for state, want in (('online', 2), ('offline', 2), ('silent', 1)):
@@ -630,7 +662,8 @@ def serve(port):
             pass
     tmp = tempfile.mkdtemp(prefix='sensehive-ui-')
     os.environ.update(DB_PATH=os.path.join(tmp, 'ui.db'), SENSEHIVE_ADMIN_PASSWORD=PASSWORD,
-                      HEARTBEAT_MASTER_KEY=os.urandom(32).hex(), SECRET_KEY=os.urandom(16).hex())
+                      HEARTBEAT_MASTER_KEY=os.urandom(32).hex(), SECRET_KEY=os.urandom(16).hex(),
+                      HEARTBEAT_BROKERS=json.dumps(BROKERS))
     import app
     app.init_db()
     seed(app)

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+**Broker health on the dashboard**
+- The **Heartbeats** page has a **Brokers** panel: one row per heartbeat broker with its
+  name, `host:port`, `connected` or `not connected` with the reason, the time since its last
+  message, its messages since start and its duplicates, plus the receiver's total of
+  duplicates. It refreshes with the node list (every 10 seconds), fits phone to desktop and
+  zoom 67 to 200%, and states every state in words, not by colour alone. Logins are never shown.
+- `GET /api/heartbeat/status`: each entry in `brokers` adds `duplicates` (copies heard on
+  that broker of messages already taken over another one) and `last_message_seconds` (age
+  of its last message on the server's clock, `null` before the first).
+- The browser UI test runs with two brokers (one down) and checks the panel.
+
 ## 1.9.0 (2026-12-12)
 
 **The heartbeat receiver listens on several brokers at once**

@@ -280,6 +280,7 @@ class Link:
         self.reason = 'not started'
         self.last_message_at = None
         self.messages = 0
+        self.duplicates = 0           # copies of messages already accepted over another broker
         self.recoveries, self.last_recovery_at, self.next_recovery_at, self.backoff = 0, None, 0, 0
         self.ever_connected = False
         self.connected_at = 0
@@ -415,9 +416,12 @@ class Link:
     def health(self):
         """This broker's part of /api/heartbeat/status. Never the username or password."""
         healthy = self.healthy()
+        last = self.last_message_at
         return {'name': self.label, 'host': self.host, 'port': self.port, 'transport': self.transport,
                 'tls': self.tls, 'connected': self.connected, 'healthy': healthy,
-                'last_message_at': self.last_message_at, 'messages': self.messages,
+                'last_message_at': last, 'messages': self.messages, 'duplicates': self.duplicates,
+                # measured on the server's clock, so a browser with a wrong clock still shows the right age
+                'last_message_seconds': None if last is None else max(0, round(self.rx.clock() - last)),
                 'reason': '' if healthy else self.reason,
                 'down_since': None if healthy else self.down_since, 'recoveries': self.recoveries}
 
@@ -637,6 +641,8 @@ class Receiver:
             recent = self.seen.get(body['n'], ())
             if any(k == key and via is not link for k, via in recent):
                 self.duplicates += 1
+                if link is not None:
+                    link.duplicates += 1
                 return False
             # Authentic but too fast: only a holder of this node's key can do that
             # (a stolen key); drop it so nobody can flood the history or the CPU.

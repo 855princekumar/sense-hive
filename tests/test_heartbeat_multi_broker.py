@@ -272,3 +272,27 @@ def test_an_idle_spare_broker_is_not_rebuilt_while_another_hears_the_fleet(multi
         assert deliver(a, *sealed(t=multi.now[0], s=s))
         multi.check()
     assert a.healthy() and b.healthy() and multi.recoveries == 0
+
+
+def test_each_broker_reports_its_own_duplicates_and_last_message_age(multi):
+    """What the dashboard's Brokers panel shows: per broker, the copies it heard of
+    messages already taken over another broker, and how long ago its last message came
+    (on the server's clock). Never a login."""
+    a, b = multi.links
+    up(a)
+    up(b)
+    st = api(multi.sh, '/api/heartbeat/status').get_json()
+    for broker in st['brokers']:
+        assert broker['last_message_seconds'] is None and broker['messages'] == 0 and broker['duplicates'] == 0
+    birth = sealed(kind='birth')
+    assert deliver(a, *birth) is True
+    assert deliver(b, *birth) is False                     # a copy: counted on B, the broker that heard it again
+    multi.now[0] += 42
+    st = api(multi.sh, '/api/heartbeat/status').get_json()
+    by_name = {x['name']: x for x in st['brokers']}
+    primary, second = by_name['primary'], by_name['mqtt-b.example.com']
+    assert (primary['duplicates'], second['duplicates'], st['duplicates']) == (0, 1, 1)
+    assert (primary['messages'], second['messages']) == (1, 1)
+    assert primary['last_message_seconds'] == 42 and second['last_message_seconds'] == 42
+    assert all(set(x).isdisjoint({'username', 'password'}) for x in st['brokers'])
+    assert SECRET not in json.dumps(st)

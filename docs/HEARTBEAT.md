@@ -218,6 +218,13 @@ healthy while at least one broker is. A bad value is reported in the log and in
 `incidents`, and SenseHive uses the single-broker settings instead. Join tokens still
 name one broker: the first in the list (or `HEARTBEAT_NODE_BROKER`).
 
+The **Heartbeats** page shows a **Brokers** panel, refreshed with the node list every
+10 seconds: one row per broker with its name, `host:port`, `connected` or `not connected`
+(with the reason), how long ago its last message came, its messages since SenseHive
+started and its duplicates (copies of messages already taken over another broker), plus
+the total of duplicates. The same figures are in `brokers` in `GET /api/heartbeat/status`
+(`last_message_seconds` and `duplicates` per broker since 1.9.1). Broker logins are never shown.
+
 Listening on public brokers is safe: every message is sealed with AES-GCM under its
 node's own key and the topics change every 10 minutes, so a broker only sees ciphertext.
 
