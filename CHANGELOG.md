@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.9.0 (2026-12-12)
+
+**The heartbeat receiver listens on several brokers at once**
+- `HEARTBEAT_BROKERS`: a JSON list of up to 8 brokers (`host`, `port`, `tls`, `transport`
+  `tcp` or `websockets`, `path`, `username`, `password`, `name`). SenseHive listens on all of
+  them, so nodes can fail over between brokers. Unset or empty: the single-broker settings
+  work as before. A bad value is logged and the single-broker settings are used instead.
+- Each broker has its own MQTT client, watchdog and pauses; one broker down never disturbs
+  the others. All of them feed one node state, under one lock.
+- A heartbeat heard over two brokers counts once; the copy is counted in `duplicates`, not
+  in `rejected` or `flooded`. Replay and flood protection are unchanged.
+- `GET /api/heartbeat/status` adds `brokers` (per broker: name, port, transport, TLS,
+  connected, healthy, last message, messages, why it is down) and `duplicates`. `connected`
+  and `healthy` are true while at least one broker is. Broker logins are never logged or shown.
+- Websocket brokers (`"transport": "websockets"`, `"path"`), with TLS against the system's
+  CA certificates.
+- Join tokens are unchanged: they name the first broker (or `HEARTBEAT_NODE_BROKER`).
+- Safe on public brokers: messages are sealed with AES-GCM per node and topics change every
+  10 minutes, so a broker only sees ciphertext ([docs](docs/HEARTBEAT.md#several-brokers)).
+
 ## 1.8.3 (2026-11-28)
 
 **The heartbeat receiver heals itself and says why it is down**
