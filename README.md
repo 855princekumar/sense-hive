@@ -2,7 +2,7 @@
   <img src="assets/banner.svg" alt="SenseHive Banner"/>
 </p>
 
-![Release](https://img.shields.io/badge/release-v1.8.3-blue.svg) [![CI](https://github.com/855princekumar/sense-hive/actions/workflows/ci.yml/badge.svg)](https://github.com/855princekumar/sense-hive/actions/workflows/ci.yml) ![Status](https://img.shields.io/badge/status-stable-success.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg) ![Docker](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED.svg?logo=docker&logoColor=white) ![Lightweight](https://img.shields.io/badge/lightweight-yes-brightgreen.svg) ![Self Hosted](https://img.shields.io/badge/self--hosted-true-orange.svg) ![IoT](https://img.shields.io/badge/iot-MQTT%20Dashboard-blueviolet.svg) [![Home Assistant Add-on](https://img.shields.io/badge/home--assistant-add--on-41BDF5.svg?logo=home-assistant&logoColor=white)](https://github.com/855princekumar/sensehive-ha-addon) ![PyPI](https://img.shields.io/badge/pip-sensehive--iot-3775A9.svg?logo=pypi&logoColor=white) [![Heartbeat agent](https://img.shields.io/badge/heartbeat%20agent-mqtt--heartbeat--service-d97706.svg)](https://github.com/855princekumar/mqtt-heartbeat-service) [![PowerPulse](https://img.shields.io/badge/ESP32%20device-PowerPulse-0ea5e9.svg?logo=espressif&logoColor=white)](https://github.com/855princekumar/powerpulse) [![Devices](https://github.com/855princekumar/sense-hive/actions/workflows/devices.yml/badge.svg)](docs/VALIDATE-WITHOUT-HARDWARE.md) [![EdgeShell](https://img.shields.io/badge/works%20with-EdgeShell-1a56db.svg)](https://github.com/855princekumar/edgeshell) [![Footprint](https://img.shields.io/badge/footprint-35%20MB%20idle%20%7C%2038%20MB%20at%20500%20nodes-brightgreen.svg)](docs/PERFORMANCE.md)
+![Release](https://img.shields.io/badge/release-v1.9.0-blue.svg) [![CI](https://github.com/855princekumar/sense-hive/actions/workflows/ci.yml/badge.svg)](https://github.com/855princekumar/sense-hive/actions/workflows/ci.yml) ![Status](https://img.shields.io/badge/status-stable-success.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg) ![Docker](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED.svg?logo=docker&logoColor=white) ![Lightweight](https://img.shields.io/badge/lightweight-yes-brightgreen.svg) ![Self Hosted](https://img.shields.io/badge/self--hosted-true-orange.svg) ![IoT](https://img.shields.io/badge/iot-MQTT%20Dashboard-blueviolet.svg) [![Home Assistant Add-on](https://img.shields.io/badge/home--assistant-add--on-41BDF5.svg?logo=home-assistant&logoColor=white)](https://github.com/855princekumar/sensehive-ha-addon) ![PyPI](https://img.shields.io/badge/pip-sensehive--iot-3775A9.svg?logo=pypi&logoColor=white) [![Heartbeat agent](https://img.shields.io/badge/heartbeat%20agent-mqtt--heartbeat--service-d97706.svg)](https://github.com/855princekumar/mqtt-heartbeat-service) [![PowerPulse](https://img.shields.io/badge/ESP32%20device-PowerPulse-0ea5e9.svg?logo=espressif&logoColor=white)](https://github.com/855princekumar/powerpulse) [![Devices](https://github.com/855princekumar/sense-hive/actions/workflows/devices.yml/badge.svg)](docs/VALIDATE-WITHOUT-HARDWARE.md) [![EdgeShell](https://img.shields.io/badge/works%20with-EdgeShell-1a56db.svg)](https://github.com/855princekumar/edgeshell) [![Footprint](https://img.shields.io/badge/footprint-35%20MB%20idle%20%7C%2038%20MB%20at%20500%20nodes-brightgreen.svg)](docs/PERFORMANCE.md)
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=sgDQT8vRx-k" title="Watch the full demo with sound on YouTube"><img src="docs/media/demo-preview.webp" width="88%" alt="SenseHive in 20 seconds: live MQTT topics, adding a topic, edge-node heartbeat history and an encrypted ESP32 found by itself" /></a>
@@ -52,7 +52,7 @@ sensehive --port 5000 --broker localhost        # your MQTT broker
 
 ```text
 $ sensehive --version
-sensehive 1.8.3
+sensehive 1.9.0
 $ curl http://localhost:5000/api/health
 {"mqtt_connected":true,"status":"healthy","timestamp":"2026-10-19T20:07:19.850545"}
 ```
@@ -112,7 +112,7 @@ docker exec sensehive python demo_fleet.py --broker 192.168.1.10 \
   --register http://127.0.0.1:5000 --password 'choose-a-strong-password'
 ```
 
-`:1.8` follows the 1.8 releases; pin one (`:1.8.3`) to update only when you choose. Docker Compose,
+`:1.9` follows the 1.9 releases; pin one (`:1.9.0`) to update only when you choose. Docker Compose,
 volumes and all variables: [Deployment](#deployment) and [Configuration](docs/CONFIGURATION.md).
 
 ### 4. Native install
@@ -523,7 +523,7 @@ recipes for curl, Python, Node-RED, Home Assistant and Grafana, is in
 
 | Endpoint | Returns |
 | -------- | ------- |
-| `/api/heartbeat/status` | receiver on, healthy or why not (reason, since when, last error), self-repairs, nodes seen, rejected messages |
+| `/api/heartbeat/status` | receiver on, healthy or why not (reason, since when, last error), self-repairs, nodes seen, rejected and duplicate messages, each broker's state |
 | `/api/heartbeat/nodes` | per node: status, last heartbeat, since, last will time, agent version |
 | `/api/heartbeat/minutes?since=<unix>` | per node, the minutes with a verified heartbeat |
 | `/api/heartbeat/events?since=<unix>` | status changes, oldest first |
@@ -533,11 +533,23 @@ recipes for curl, Python, Node-RED, Home Assistant and Grafana, is in
 | `HEARTBEAT_MASTER_KEY` | empty (off) | Fleet master key, 64 hex characters (secret) |
 | `HEARTBEAT_API_TOKEN` | empty | Bearer token for the API, at least 32 characters (secret) |
 | `HEARTBEAT_BROKER` / `HEARTBEAT_PORT` / `HEARTBEAT_TLS` | `broker.hivemq.com` / `8883` / `true` | Heartbeat broker (TLS, certificate verified) |
+| `HEARTBEAT_BROKERS` | empty | Several heartbeat brokers, all listened to at once (1.9): a JSON list of up to 8 `{"host", "port", "tls", "transport": "tcp" or "websockets", "path", "username", "password", "name"}`. Replaces the single-broker settings when set; a bad value is logged and they are used instead. See [Several brokers](docs/HEARTBEAT.md#several-brokers) |
 | `HEARTBEAT_STALE_SECONDS` | `35` | No heartbeat for this long: `silent` |
 | `HEARTBEAT_KEEP_DAYS` | `30` | Per-minute presence and events kept for |
 
 Keep both secrets out of compose files you commit: use an `.env` file next to
 `docker-compose.yml`.
+
+**Several brokers.** Nodes can fail over between brokers, so SenseHive can listen on all of
+them at once and merge what it hears (a heartbeat heard over two brokers counts once):
+
+```bash
+# one line, in .env next to docker-compose.yml
+HEARTBEAT_BROKERS='[{"host": "broker.hivemq.com", "port": 8883, "tls": true, "name": "public"}, {"host": "mqtt.example.com", "port": 443, "tls": true, "transport": "websockets", "path": "/mqtt", "username": "sensehive", "password": "<secret>", "name": "own"}]'
+```
+
+This is safe on public brokers: every message is sealed with AES-GCM under its node's own key
+and the topics change every 10 minutes, so a broker only ever sees ciphertext.
 
 ---
 
@@ -711,7 +723,7 @@ docker pull devprincekumar/sense-hive:latest
 ```
 
 * One multi-arch image for AMD64 / x86 and ARM64 (Raspberry Pi 4/5); Docker picks the right one
-* Pin a release with `devprincekumar/sense-hive:1.8.3`; `edge` tracks the `main` branch
+* Pin a release with `devprincekumar/sense-hive:1.9.0`; `edge` tracks the `main` branch
 * `arm-pi-5` remains available and points to the same multi-arch release
 
 ---

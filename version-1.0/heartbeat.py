@@ -18,9 +18,24 @@ Settings (environment)
     HEARTBEAT_TLS           default true
     HEARTBEAT_BROKER_USERNAME / HEARTBEAT_BROKER_PASSWORD
                             SenseHive's own login on the heartbeat broker (secret)
+    HEARTBEAT_BROKERS       several brokers, listened to all at once (1.9), as a JSON list
+                            of at most 8: {"host", "port", "tls" (true), "transport" ("tcp"
+                            or "websockets"), "path" ("/mqtt", websockets only), "username",
+                            "password", "name" (a label)}. When set it replaces the four
+                            settings above; when empty they are used as before, and a bad
+                            value is reported and they are used too. Example:
+                            [{"host": "broker.hivemq.com", "port": 8883, "tls": true},
+                             {"host": "mqtt.example.com", "port": 443, "tls": true,
+                              "transport": "websockets", "path": "/mqtt",
+                              "username": "sensehive", "password": "..."}]
+                            Nodes fail over between them; a message heard over two brokers
+                            counts once ("duplicates"). Listening on public brokers is safe:
+                            every message is sealed with AES-GCM under its node's key and the
+                            topics change every 10 minutes, so a broker only sees ciphertext.
     HEARTBEAT_NODE_BROKER   host[:port] nodes use for the same broker, written into join
                             tokens, when it differs from HEARTBEAT_BROKER (e.g. SenseHive
-                            reaches it by a Docker name, nodes by a public name)
+                            reaches it by a Docker name, nodes by a public name). A join
+                            token names one broker: the first of HEARTBEAT_BROKERS.
     HEARTBEAT_STALE_SECONDS a node with no heartbeat for this long is "silent" (35)
     HEARTBEAT_KEEP_DAYS     per-minute presence and events kept for (30)
     HEARTBEAT_BEATS_HOURS   every verified heartbeat kept for (48; 0 keeps none)
@@ -41,8 +56,14 @@ retried, then counted and reported); a dead MQTT loop, a lost connection or a
 silent subscription is rebuilt by the watchdog, with growing pauses. Every
 incident is printed, kept in hb_incidents and shown in /api/heartbeat/status
 (healthy, reason, down_since, last_error, recoveries, incidents).
+
+With several brokers each one has its own client, watchdog and pauses; they share
+one node state under one lock. The receiver is connected and healthy while at least
+one broker is, and /api/heartbeat/status lists every broker in "brokers" (never
+its login).
 """
 import base64
+import collections
 import csv
 import hashlib
 import hmac
@@ -168,8 +189,242 @@ def iso(t):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t)) if t is not None else ''
 
 
+HOST = re.compile(r'^[A-Za-z0-9.-]{1,253}$')
+BROKER_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$')
+BROKER_KEYS = {'host', 'port', 'tls', 'transport', 'path', 'username', 'password', 'name'}
+TRANSPORTS = ('tcp', 'websockets')
+MAX_BROKERS = 8
+
+
+def single_broker():
+    """The broker from HEARTBEAT_BROKER, _PORT, _TLS and the login settings (before 1.9)."""
+    return {'name': '', 'host': os.getenv('HEARTBEAT_BROKER', '').strip() or 'broker.hivemq.com',
+            'port': _int('HEARTBEAT_PORT', 8883), 'tls': _flag('HEARTBEAT_TLS', True),
+            'transport': 'tcp', 'path': '/mqtt',
+            'username': os.getenv('HEARTBEAT_BROKER_USERNAME', '').strip(),
+            'password': os.getenv('HEARTBEAT_BROKER_PASSWORD', '')}
+
+
+def parse_brokers(text):
+    """HEARTBEAT_BROKERS as a list of broker settings. Raises ValueError with a message
+    that never repeats a value (a password may be in it). Empty text: an empty list."""
+    if not text or not text.strip():
+        return []
+    try:
+        items = json.loads(text)
+    except ValueError:
+        raise ValueError('HEARTBEAT_BROKERS is not valid JSON') from None
+    if not isinstance(items, list):
+        raise ValueError('HEARTBEAT_BROKERS must be a JSON list of brokers')
+    if len(items) > MAX_BROKERS:
+        raise ValueError(f'HEARTBEAT_BROKERS lists {len(items)} brokers, at most {MAX_BROKERS} are allowed')
+    out, seen = [], set()
+    for i, item in enumerate(items, 1):
+        where = f'HEARTBEAT_BROKERS entry {i}'
+        if not isinstance(item, dict):
+            raise ValueError(f'{where} must be an object')
+        unknown = set(item) - BROKER_KEYS
+        if unknown:
+            raise ValueError(f'{where} has unknown keys: {", ".join(sorted(k[:30] for k in unknown))}')
+        host, port = item.get('host'), item.get('port')
+        if not isinstance(host, str) or not HOST.match(host):
+            raise ValueError(f'{where}: host must be a host name or address (letters, digits, dots, dashes)')
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError(f'{where}: port must be a number from 1 to 65535')
+        tls = item.get('tls', True)
+        if not isinstance(tls, bool):
+            raise ValueError(f'{where}: tls must be true or false')
+        transport = item.get('transport', 'tcp')
+        if transport not in TRANSPORTS:
+            raise ValueError(f'{where}: transport must be "tcp" or "websockets"')
+        path = item.get('path', '/mqtt')
+        if not isinstance(path, str) or not re.fullmatch(r'/[A-Za-z0-9._~/%-]{0,200}', path):
+            raise ValueError(f'{where}: path must start with / and use only URL path characters')
+        user, password = item.get('username', ''), item.get('password', '')
+        if not isinstance(user, str) or len(user) > 256 or not isinstance(password, str) or len(password) > 1024:
+            raise ValueError(f'{where}: username and password must be text')
+        name = item.get('name', '')
+        if not isinstance(name, str) or (name and not BROKER_LABEL.match(name)):
+            raise ValueError(f'{where}: name must be 1 to 40 letters, digits, spaces, dots, dashes or underscores')
+        key = (host.lower(), port, transport, path if transport == 'websockets' else '')
+        if key in seen:
+            raise ValueError(f'{where} repeats an earlier broker')
+        seen.add(key)
+        out.append({'name': name, 'host': host, 'port': port, 'tls': tls, 'transport': transport,
+                    'path': path, 'username': user.strip(), 'password': password})
+    return out
+
+
+def brokers_from_env():
+    """(brokers, error): HEARTBEAT_BROKERS when set and valid, else the single broker.
+    A bad HEARTBEAT_BROKERS is reported in `error` and never stops SenseHive."""
+    try:
+        listed = parse_brokers(os.getenv('HEARTBEAT_BROKERS', ''))
+    except ValueError as e:
+        return [single_broker()], f'{e}; using HEARTBEAT_BROKER instead'
+    return (listed or [single_broker()]), ''
+
+
+class Link:
+    """One broker: its own MQTT client, subscriptions, watchdog state and backoff.
+    Every link feeds the same Receiver (one Tracker, one database)."""
+
+    def __init__(self, rx, conf):
+        self.rx = rx
+        self.host, self.port, self.tls = conf['host'], conf['port'], conf['tls']
+        self.transport, self.path = conf['transport'], conf['path']
+        self.username, self._password = conf['username'], conf['password']
+        self.label = conf['name'] or self.host
+        self.client, self.connected, self.windows = None, False, set()
+        self.down_since = None
+        self.reason = 'not started'
+        self.last_message_at = None
+        self.messages = 0
+        self.recoveries, self.last_recovery_at, self.next_recovery_at, self.backoff = 0, None, 0, 0
+        self.ever_connected = False
+        self.connected_at = 0
+        self.quiet_strikes = 0        # quiet rebuilds in a row: each waits twice as long (an idle fleet)
+
+    def __repr__(self):               # never the password
+        return f'<Link {self.label} {self.host}:{self.port} {self.transport}>'
+
+    def note(self, kind, detail):
+        """An incident, named after this broker when there are several."""
+        self.rx.incident(kind, f'{self.label}: {detail}' if len(self.rx.links) > 1 else detail)
+
+    def resubscribe(self):
+        if not self.client or not self.connected:
+            return
+        wanted = self.rx.wanted_topics()
+        for t in wanted - self.windows:
+            self.client.subscribe(t, qos=1)
+        for t in self.windows - wanted:
+            self.client.unsubscribe(t)
+        self.windows = wanted
+
+    def connect(self):
+        rx = self.rx
+        c = rx._factory(transport='websockets') if self.transport == 'websockets' else rx._factory()
+        try:
+            c.suppress_exceptions = True    # paho 2: a callback error is logged, never ends the loop
+        except AttributeError:
+            pass
+        if self.transport == 'websockets':
+            c.ws_set_options(path=self.path)
+        if self.tls:
+            c.tls_set()                     # the system's CA certificates
+        if self.username:
+            c.username_pw_set(self.username, self._password)
+
+        def on_connect(client, userdata, flags, rc, *rest):
+            if client is not self.client:   # an old client being replaced
+                return
+            code = getattr(rc, 'value', rc) or 0
+            self.connected = code == 0
+            self.windows = set()
+            if self.connected:
+                if self.ever_connected and self.down_since is not None:
+                    self.note('restored', f'connected again after {round(rx.clock() - self.down_since)} s '
+                                          f'(was: {self.reason})')
+                self.ever_connected = True
+                self.down_since, self.reason, self.backoff = None, '', 0
+                self.connected_at = rx.clock()
+                self.resubscribe()
+            else:
+                self._down(f'the broker refused the connection: {rc}')
+
+        def on_disconnect(client, userdata, *args):
+            if client is not self.client:
+                return
+            self.connected = False
+            rc = args[1] if len(args) >= 2 else (args[0] if args else '')     # paho 2 API, or 1
+            self._down(f'disconnected from the broker ({rc})')
+
+        c.on_connect, c.on_disconnect = on_connect, on_disconnect
+        c.on_message = lambda client, userdata, msg: rx.on_message(msg.topic, msg.payload, link=self)
+        c.reconnect_delay_set(min_delay=2, max_delay=60)
+        self.client, self.connected = c, False
+        if self.down_since is None:
+            self._down('connecting to the broker')
+        try:
+            c.connect_async(self.host, self.port, 30)
+        except AttributeError:
+            try:
+                c.connect(self.host, self.port, 30)
+            except OSError as e:
+                self._down(f'cannot reach {self.host}:{self.port}: {type(e).__name__}: {e}')
+        c.loop_start()
+
+    def _down(self, reason):
+        if self.down_since is None:
+            self.down_since = self.rx.clock()
+        self.reason = reason
+
+    def loop_alive(self):
+        """Whether the client's network thread runs (paho keeps it in `_thread`)."""
+        t = getattr(self.client, '_thread', None)
+        return t is not None and t.is_alive() if hasattr(self.client, '_thread') else True
+
+    def healthy(self):
+        return self.client is not None and self.connected and self.loop_alive()
+
+    def check(self, now):
+        """The watchdog for this broker: find out why heartbeats would not arrive and repair it."""
+        rx = self.rx
+        if self.client is not None and not self.loop_alive():
+            self.connected = False
+            self._down('the MQTT network loop stopped' + (f' (last error: {rx.last_error})' if rx.last_error else ''))
+        elif self.connected and rx.quiet_after and rx.tracker.nodes \
+                and now - max(rx.last_message_at or 0, self.connected_at) > rx.quiet_after * 2 ** min(self.quiet_strikes, 6):
+            # quiet on every broker: with failover a spare broker is idle, so only the whole
+            # receiver hearing nothing points at a broken subscription
+            self.quiet_strikes += 1
+            quiet = round(now - max(rx.last_message_at or 0, self.connected_at))
+            self._down(f'connected, but no message from any node for {quiet} s')
+            self.connected = False
+        if self.connected or self.down_since is None:
+            return
+        if now - self.down_since >= rx.recover_after and now >= self.next_recovery_at:
+            self.recover()
+
+    def recover(self):
+        """Replace this broker's MQTT client: stop the old one (whatever state it is in), connect anew."""
+        rx = self.rx
+        why = self.reason
+        old = self.client
+        if old is not None:
+            try:
+                old.loop_stop()
+            except Exception:                       # nosec B110 - a dead loop may not stop cleanly
+                pass
+            try:
+                old.disconnect()
+            except Exception:                       # nosec B110
+                pass
+        self.recoveries += 1
+        self.last_recovery_at = rx.clock()
+        self.backoff = min(max(self.backoff * 2, 30), 900)       # 30 s, 60 s, ... at most 15 minutes
+        self.next_recovery_at = rx.clock() + self.backoff
+        self.note('recovering', f'rebuilding the MQTT connection (#{self.recoveries}): {why}')
+        try:
+            self.connect()
+        except Exception as e:
+            self.client = old
+            self._down(f'could not rebuild the connection: {type(e).__name__}: {e}')
+
+    def health(self):
+        """This broker's part of /api/heartbeat/status. Never the username or password."""
+        healthy = self.healthy()
+        return {'name': self.label, 'host': self.host, 'port': self.port, 'transport': self.transport,
+                'tls': self.tls, 'connected': self.connected, 'healthy': healthy,
+                'last_message_at': self.last_message_at, 'messages': self.messages,
+                'reason': '' if healthy else self.reason,
+                'down_since': None if healthy else self.down_since, 'recoveries': self.recoveries}
+
+
 class Receiver:
-    """One per process. `db` opens a sqlite3 connection (the app's get_db)."""
+    """One per process. `db` opens a sqlite3 connection (the app's get_db).
+    It listens on every configured broker at once (one Link each) and merges what they hear."""
 
     def __init__(self, db, master=None, clock=time.time, key_file=None):
         key = master if master is not None else master_from_env(key_file)
@@ -179,7 +434,10 @@ class Receiver:
         self.db, self.clock = db, clock
         self.tracker = hp.Tracker()
         self.lock = threading.Lock()
-        self.client, self.connected, self.windows = None, False, set()
+        confs, self.config_error = brokers_from_env()
+        if self.config_error and self.master is not None:
+            print(f'heartbeat receiver: bad setting: {self.config_error}', flush=True)
+        self.links = [Link(self, conf) for conf in confs]
         self.stale = _int('HEARTBEAT_STALE_SECONDS', 35)
         self.keep_days = max(_int('HEARTBEAT_KEEP_DAYS', 30), 1)
         self.beats_hours = min(max(_int('HEARTBEAT_BEATS_HOURS', 48), 0), 24 * 31)
@@ -187,36 +445,64 @@ class Receiver:
         self.bin_days = max(_int('HEARTBEAT_BIN_DAYS', 30), 1)     # the recycle bin keeps nodes this long
         self.rejected = 0
         self.flooded = 0
+        self.duplicates = 0           # the same message heard again over another broker
         self.last_rx = {}
+        self.seen = {}                # node -> recent accepted messages and the link each came on
         # health: why the receiver is not working, since when, and what it did about it
         self.recover_after = max(_int('HEARTBEAT_RECOVER_SECONDS', 60), 5)
         self.quiet_after = max(_int('HEARTBEAT_QUIET_SECONDS', 300), 0)
         self.unhealthy_after = max(_int('HEARTBEAT_UNHEALTHY_SECONDS', 300), 0)
         self.started_at = None
-        self.down_since = None
-        self.reason = 'not started'
         self.last_message_at = None
         self.last_error, self.last_error_at, self.errors = '', None, 0
-        self.recoveries, self.last_recovery_at, self.next_recovery_at, self.backoff = 0, None, 0, 0
         self._factory = None
-        self.ever_connected = False
-        self.connected_at = 0
-        self.quiet_strikes = 0        # quiet rebuilds in a row: each waits twice as long (an idle fleet)
 
     @property
     def enabled(self):
         return self.master is not None
 
+    # The first broker, as one connection (what tools and tests used before 1.9)
+    @property
+    def client(self):
+        return self.links[0].client
+
+    @client.setter
+    def client(self, value):
+        self.links[0].client = value
+
+    @property
+    def connected(self):
+        """Connected to at least one broker."""
+        return any(link.connected for link in self.links)
+
+    @property
+    def recoveries(self):
+        return sum(link.recoveries for link in self.links)
+
+    @property
+    def backoff(self):
+        return self.links[0].backoff
+
+    @property
+    def next_recovery_at(self):
+        return min(link.next_recovery_at for link in self.links)
+
+    @next_recovery_at.setter
+    def next_recovery_at(self, value):
+        for link in self.links:
+            link.next_recovery_at = value
+
     def broker(self):
-        """The broker as nodes reach it: host, port, TLS (what a join token carries)."""
-        host = os.getenv('HEARTBEAT_BROKER', 'broker.hivemq.com').strip() or 'broker.hivemq.com'
-        port = _int('HEARTBEAT_PORT', 8883)
+        """The broker as nodes reach it: host, port, TLS (what a join token carries).
+        With several brokers it is the first one; nodes learn the others from their agent."""
+        confs, _ = brokers_from_env()
+        host, port, tls = confs[0]['host'], confs[0]['port'], confs[0]['tls']
         node = os.getenv('HEARTBEAT_NODE_BROKER', '').strip()
         if node:
             name, _, num = node.partition(':')
             if re.fullmatch(r'[A-Za-z0-9.-]{1,253}', name) and (not num or (num.isdigit() and 0 < int(num) < 65536)):
                 host, port = name, int(num) if num else port
-        return host, port, _flag('HEARTBEAT_TLS', True)
+        return host, port, tls
 
     def fleet(self):
         return fleet_id(hp.topic_key(self.master)) if self.enabled else ''
@@ -310,31 +596,48 @@ class Receiver:
             return []
 
     # ------------------------------------------------------------------ messages
-    def on_message(self, topic, payload):
+    def on_message(self, topic, payload, link=None):
         """The MQTT callback. Nothing raised here may reach the MQTT library: in paho 2 an
         exception in a callback ends its network thread, and the receiver would hear nothing
         again until a restart (what happened after a host reboot in November 2026)."""
-        self.last_message_at = self.clock()
-        self.quiet_strikes = 0
+        now = self.clock()
+        self.last_message_at = now
+        for each in self.links:
+            each.quiet_strikes = 0
+        if link is not None:
+            link.last_message_at = now
+            link.messages += 1
         try:
-            return self.handle(topic, payload)
+            return self.handle(topic, payload, link=link)
         except Exception as e:
-            self.errors += 1
+            with self.lock:
+                self.errors += 1
+                errors = self.errors
             self.last_error, self.last_error_at = f'{type(e).__name__}: {e}'[:300], self.clock()
-            if self.errors <= 3 or self.errors % 100 == 0:     # reported, but a broken disk does not flood the log
-                self.incident('message not stored', f'{self.last_error} ({self.errors} so far)')
+            if errors <= 3 or errors % 100 == 0:     # reported, but a broken disk does not flood the log
+                self.incident('message not stored', f'{self.last_error} ({errors} so far)')
             return False
 
-    def handle(self, topic, payload):
+    def handle(self, topic, payload, link=None):
         """One MQTT message. Anything not authentic, fresh and for us is dropped
-        silently (and counted): strangers on a public broker get no feedback."""
+        silently (and counted): strangers on a public broker get no feedback.
+        `link` is the broker it came over; all brokers share this state, under one lock."""
         try:
             body = hp.open_message(self.master, topic, payload)
         except hp.Invalid:
-            self.rejected += 1
+            with self.lock:
+                self.rejected += 1
             return False
+        key = (body['k'], body['s'], body['t'], body.get('q'))
         with self.lock:
             now = self.clock()
+            # Already accepted over another broker: a node's message reached two brokers
+            # (or was copied to one). Counted apart and changes nothing. The same message
+            # again over the same broker is a replay and stays "rejected" as before.
+            recent = self.seen.get(body['n'], ())
+            if any(k == key and via is not link for k, via in recent):
+                self.duplicates += 1
+                return False
             # Authentic but too fast: only a holder of this node's key can do that
             # (a stolen key); drop it so nobody can flood the history or the CPU.
             if body['k'] == 'hb' and now - self.last_rx.get(body['n'], 0) < self.min_spacing:
@@ -346,6 +649,7 @@ class Receiver:
                 return False
             if body['k'] == 'hb':                   # spacing is measured between heartbeats only
                 self.last_rx[body['n']] = now
+            self.seen.setdefault(body['n'], collections.deque(maxlen=32)).append((key, link))
             after = self.tracker.status(body['n'], now=now, stale_after=self.stale)
             self._save_retrying(body['n'], before != after, body)
         return True
@@ -357,143 +661,81 @@ class Receiver:
         return {hp.topic(tk, x) for x in (w - 1, w, w + 1)}       # clock skew and late wills
 
     def resubscribe(self):
-        if not self.client or not self.connected:
-            return
-        wanted = self.wanted_topics()
-        for t in wanted - self.windows:
-            self.client.subscribe(t, qos=1)
-        for t in self.windows - wanted:
-            self.client.unsubscribe(t)
-        self.windows = wanted
+        for link in self.links:
+            link.resubscribe()
 
     def start(self, client_factory):
-        """Connect and keep the subscriptions current (daemon threads)."""
+        """Connect to every broker and keep the subscriptions current (daemon threads)."""
         if not self.enabled:
             return
         self._factory = client_factory
         self.started_at = self.clock()
+        if self.config_error:
+            self.incident('bad setting', self.config_error)
+        if len(self.links) > 1:
+            print('heartbeat receiver: listening on ' + ', '.join(
+                f'{link.label} ({link.host}:{link.port}, {link.transport}{", TLS" if link.tls else ""})'
+                for link in self.links), flush=True)
         self._connect()
         threading.Thread(target=self._housekeeping, daemon=True, name='heartbeat-housekeeping').start()
 
     def _connect(self):
-        c = self._factory()
-        try:
-            c.suppress_exceptions = True    # paho 2: a callback error is logged, never ends the loop
-        except AttributeError:
-            pass
-        if _flag('HEARTBEAT_TLS', True):
-            c.tls_set()
-        user = os.getenv('HEARTBEAT_BROKER_USERNAME', '').strip()
-        if user:
-            c.username_pw_set(user, os.getenv('HEARTBEAT_BROKER_PASSWORD', ''))
-
-        def on_connect(client, userdata, flags, rc, *rest):
-            if client is not self.client:   # an old client being replaced
-                return
-            code = getattr(rc, 'value', rc) or 0
-            self.connected = code == 0
-            self.windows = set()
-            if self.connected:
-                if self.ever_connected and self.down_since is not None:
-                    self.incident('restored', f'connected again after {round(self.clock() - self.down_since)} s '
-                                              f'(was: {self.reason})')
-                self.ever_connected = True
-                self.down_since, self.reason, self.backoff = None, '', 0
-                self.connected_at = self.clock()
-                self.resubscribe()
-            else:
-                self._down(f'the broker refused the connection: {rc}')
-
-        def on_disconnect(client, userdata, *args):
-            if client is not self.client:
-                return
-            self.connected = False
-            rc = args[1] if len(args) >= 2 else (args[0] if args else '')     # paho 2 API, or 1
-            self._down(f'disconnected from the broker ({rc})')
-
-        c.on_connect, c.on_disconnect = on_connect, on_disconnect
-        c.on_message = lambda client, userdata, msg: self.on_message(msg.topic, msg.payload)
-        c.reconnect_delay_set(min_delay=2, max_delay=60)
-        self.client, self.connected = c, False
-        if self.down_since is None:
-            self._down('connecting to the broker')
-        host, port = os.getenv('HEARTBEAT_BROKER', 'broker.hivemq.com'), _int('HEARTBEAT_PORT', 8883)
-        try:
-            c.connect_async(host, port, 30)
-        except AttributeError:
+        """Connect every broker. One that cannot start is left to the watchdog; the others still run."""
+        for link in self.links:
             try:
-                c.connect(host, port, 30)
-            except OSError as e:
-                self._down(f'cannot reach {host}:{port}: {type(e).__name__}: {e}')
-        c.loop_start()
-
-    def _down(self, reason):
-        if self.down_since is None:
-            self.down_since = self.clock()
-        self.reason = reason
+                link.connect()
+            except Exception as e:
+                link._down(f'could not start the connection: {type(e).__name__}: {e}')
 
     def loop_alive(self):
-        """Whether the client's network thread runs (paho keeps it in `_thread`)."""
-        t = getattr(self.client, '_thread', None)
-        return t is not None and t.is_alive() if hasattr(self.client, '_thread') else True
+        """Whether the network thread of at least one broker's client runs."""
+        return any(link.client is not None and link.loop_alive() for link in self.links)
 
     def check(self):
-        """The watchdog: find out why heartbeats would not arrive and repair it."""
-        if not self.enabled or self.client is None:
+        """The watchdog: every broker on its own (a broker that is down never disturbs the others)."""
+        if not self.enabled:
             return
         now = self.clock()
-        if not self.loop_alive():
-            self.connected = False
-            self._down('the MQTT network loop stopped' + (f' (last error: {self.last_error})' if self.last_error else ''))
-        elif self.connected and self.quiet_after and self.tracker.nodes \
-                and now - max(self.last_message_at or 0, self.connected_at) > self.quiet_after * 2 ** min(self.quiet_strikes, 6):
-            self.quiet_strikes += 1
-            quiet = round(now - max(self.last_message_at or 0, self.connected_at))
-            self._down(f'connected, but no message from any node for {quiet} s')
-            self.connected = False
-        if self.connected or self.down_since is None:
-            return
-        if now - self.down_since >= self.recover_after and now >= self.next_recovery_at:
-            self.recover()
+        for link in self.links:
+            if link.client is None and link.down_since is None:
+                continue                            # not started
+            try:
+                link.check(now)
+            except Exception as e:
+                print(f'heartbeat watchdog ({link.label}): {type(e).__name__}: {e}', flush=True)
 
-    def recover(self):
-        """Replace the MQTT client: stop the old one (whatever state it is in), connect anew."""
-        why = self.reason
-        old = self.client
-        try:
-            old.loop_stop()
-        except Exception:                           # nosec B110 - a dead loop may not stop cleanly
-            pass
-        try:
-            old.disconnect()
-        except Exception:                           # nosec B110
-            pass
-        self.recoveries += 1
-        self.last_recovery_at = self.clock()
-        self.backoff = min(max(self.backoff * 2, 30), 900)       # 30 s, 60 s, ... at most 15 minutes
-        self.next_recovery_at = self.clock() + self.backoff
-        self.incident('recovering', f'rebuilding the MQTT connection (#{self.recoveries}): {why}')
-        try:
-            self._connect()
-        except Exception as e:
-            self.client = old
-            self._down(f'could not rebuild the connection: {type(e).__name__}: {e}')
+    def recover(self, link=None):
+        """Replace one broker's MQTT client (the first broker when none is named)."""
+        (link or self.links[0]).recover()
 
     def health(self):
-        """What /api/heartbeat/status and /api/health report."""
+        """What /api/heartbeat/status and /api/health report. The receiver is healthy
+        while at least one broker is; it is down since the last broker went down."""
         now = self.clock()
-        down_for = round(now - self.down_since) if self.down_since is not None else 0
-        healthy = (not self.enabled) or (self.connected and self.loop_alive())
+        brokers = [link.health() for link in self.links]
+        healthy = (not self.enabled) or any(b['healthy'] for b in brokers)
+        down = [link for link in self.links if not link.healthy()]
+        since = [link.down_since for link in down if link.down_since is not None]
+        down_since = max(since) if since and not healthy else None
+        down_for = round(now - down_since) if down_since is not None else 0
+        if healthy:
+            reason = ''
+        elif len(self.links) == 1:
+            reason = self.links[0].reason
+        else:
+            reason = '; '.join(f'{link.label}: {link.reason}' for link in down)
+        recovered = [link.last_recovery_at for link in self.links if link.last_recovery_at is not None]
         return {
             'enabled': self.enabled, 'healthy': healthy, 'connected': self.connected,
-            'loop_alive': self.loop_alive() if self.client is not None else False,
-            'reason': '' if healthy else self.reason,
-            'down_since': self.down_since if not healthy else None,
-            'down_seconds': down_for if not healthy else 0,
+            'loop_alive': self.loop_alive(),
+            'reason': reason,
+            'down_since': down_since,
+            'down_seconds': down_for,
             'failing': bool(self.enabled and not healthy and down_for >= self.unhealthy_after),
             'last_message_at': self.last_message_at,
             'last_error': self.last_error, 'last_error_at': self.last_error_at, 'errors': self.errors,
-            'recoveries': self.recoveries, 'last_recovery_at': self.last_recovery_at,
+            'recoveries': self.recoveries, 'last_recovery_at': max(recovered) if recovered else None,
+            'brokers': brokers,
         }
 
     def _housekeeping(self):
@@ -572,6 +814,7 @@ class Receiver:
                 conn.execute('DELETE FROM hb_nodes WHERE rowid = ?', (row[0],))
                 self.tracker.nodes.pop(name, None)
                 self.last_rx.pop(name, None)
+                self.seen.pop(name, None)
                 gone += 1
             conn.commit()
         return gone
@@ -783,7 +1026,8 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
     def heartbeat_status():
         if not allowed():
             return jsonify({'error': 'Authentication required'}), 401
-        return jsonify(dict(rx.health(), rejected=rx.rejected, flooded=rx.flooded, nodes=len(rx.tracker.nodes),
+        return jsonify(dict(rx.health(), rejected=rx.rejected, flooded=rx.flooded, duplicates=rx.duplicates,
+                            nodes=len(rx.tracker.nodes),
                             incidents=rx.incidents()))
 
     @app.route('/api/heartbeat/join', methods=['GET', 'POST'])

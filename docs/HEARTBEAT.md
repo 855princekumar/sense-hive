@@ -189,6 +189,38 @@ HEARTBEAT_TLS=true
 # HEARTBEAT_NODE_BROKER=mqtt.example.com:8883
 ```
 
+### Several brokers
+
+Nodes can fail over between brokers, one at a time. To hear them wherever they are,
+SenseHive listens on all brokers at once (1.9). Set `HEARTBEAT_BROKERS` to a JSON list
+of up to 8 brokers; it then replaces `HEARTBEAT_BROKER`, `HEARTBEAT_PORT`, `HEARTBEAT_TLS`
+and the login settings:
+
+```bash
+# one line, in .env next to docker-compose.yml
+HEARTBEAT_BROKERS='[{"host": "broker.hivemq.com", "port": 8883, "tls": true, "name": "public"}, {"host": "mqtt.example.com", "port": 443, "tls": true, "transport": "websockets", "path": "/mqtt", "username": "sensehive", "password": "<secret>", "name": "own"}]'
+```
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `host` | required | Host name or address |
+| `port` | required | 1 to 65535 |
+| `tls` | `true` | TLS with the system's CA certificates |
+| `transport` | `tcp` | `tcp` or `websockets` |
+| `path` | `/mqtt` | The websocket path (websockets only) |
+| `username` / `password` | empty | SenseHive's login on this broker (secret; never logged or shown) |
+| `name` | the host | A label in the status and the log |
+
+Each broker has its own connection, watchdog and pauses, and a broker that is down never
+disturbs the others. All of them feed the same node state: a heartbeat heard over two
+brokers counts once (the copy is counted in `duplicates`). The receiver is connected and
+healthy while at least one broker is. A bad value is reported in the log and in
+`incidents`, and SenseHive uses the single-broker settings instead. Join tokens still
+name one broker: the first in the list (or `HEARTBEAT_NODE_BROKER`).
+
+Listening on public brokers is safe: every message is sealed with AES-GCM under its
+node's own key and the topics change every 10 minutes, so a broker only sees ciphertext.
+
 Restart SenseHive. The log says `Heartbeat receiver on`, and the **Heartbeats**
 page says `connected to the heartbeat broker`. The MQTT logger keeps working
 exactly as before.
@@ -322,10 +354,15 @@ every node needs a new join token.
 {"enabled": true, "healthy": true, "connected": true, "loop_alive": true, "reason": "",
  "down_since": null, "down_seconds": 0, "failing": false, "last_message_at": 1795600000.4,
  "last_error": "", "last_error_at": null, "errors": 0, "recoveries": 0, "last_recovery_at": null,
- "rejected": 12, "flooded": 0, "nodes": 4, "incidents": []}
+ "rejected": 12, "flooded": 0, "duplicates": 0, "nodes": 4, "incidents": [],
+ "brokers": [{"name": "broker.hivemq.com", "host": "broker.hivemq.com", "port": 8883, "transport": "tcp",
+   "tls": true, "connected": true, "healthy": true, "last_message_at": 1795600000.4, "messages": 812,
+   "reason": "", "down_since": null, "recoveries": 0}]}
 ```
 
-`rejected` counts messages dropped as not authentic, stale or replayed.
+`rejected` counts messages dropped as not authentic, stale or replayed. `duplicates` counts
+messages already heard over another broker ([several brokers](#several-brokers)). `brokers`
+has one entry per broker, with why it is down (`reason`); never its login.
 
 **When the receiver is down** (`healthy: false`), `reason` says why: the broker refused or
 dropped the connection, the MQTT network loop stopped, or it is connected but has heard no

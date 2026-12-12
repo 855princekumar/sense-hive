@@ -15,7 +15,7 @@ import queue
 import pytz
 from functools import wraps
 
-__version__ = '1.8.3'
+__version__ = '1.9.0'
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(BASE_DIR, 'templates')
@@ -461,11 +461,11 @@ def create_topic_table(topic):
     return table_name
 
 
-def new_mqtt_client():
-    # paho-mqtt 2.x requires an explicit callback API version
+def new_mqtt_client(transport='tcp'):
+    # paho-mqtt 2.x requires an explicit callback API version; transport is "tcp" or "websockets"
     if hasattr(mqtt, 'CallbackAPIVersion'):
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    return mqtt.Client()
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, transport=transport)
+    return mqtt.Client(transport=transport)
 
 
 subscribed_topics = set()
@@ -1205,7 +1205,7 @@ except ImportError:                          # run as app.py (Docker image, test
     import heartbeat as heartbeat_module
 
 heartbeat_receiver = heartbeat_module.register(app, get_db, lambda: 'logged_in' in session,
-                                               lambda: new_mqtt_client(),  # noqa: PLW0108 - looked up at call time
+                                               lambda **kw: new_mqtt_client(**kw),  # looked up at call time
                                                data_dir=os.path.dirname(os.path.abspath(DB_PATH)))
 
 
