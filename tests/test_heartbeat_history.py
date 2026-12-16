@@ -261,3 +261,45 @@ def test_the_bin_needs_a_sign_in_and_checks_its_input(hist):
                  {'action': 'bin', 'names': [1]}, {'action': 'bin', 'names': ['x' * 300]}):
         r = bin_call(hive, body['action'], body['names'])
         assert r.status_code == 400, body
+
+
+def test_any_period_from_to(hist):
+    hive, clock = hist
+    clock.t = start = int(clock.t)
+    run_node(hive, clock, seconds=600, gap_at=300, gap=90)
+    q = '/api/heartbeat/history?node=pi-01&since=%d&until=%d'
+    h = api(hive, q % (start, start + 400)).get_json()
+    assert h['range'] == 'custom' and h['kind'] == 'beats'
+    assert h['since'] == start and h['until'] == start + 400
+    assert all(start <= p[0] <= start + 400 for p in h['points'])
+    assert len(h['breaks']) == 1 and h['current_break'] is None
+    # a period that ends in the future stops at now
+    later = api(hive, q % (start, clock.t + 9999)).get_json()
+    assert later['until'] == clock.t
+    # long periods are drawn by the hour
+    month = api(hive, q % (clock.t - 40 * 86400, clock.t)).get_json()
+    assert month['kind'] == 'hours' and len(month['points']) >= 40 * 24
+
+
+def test_a_past_period_has_no_ongoing_outage(hist):
+    hive, clock = hist
+    clock.t = start = int(clock.t)
+    run_node(hive, clock, seconds=120)
+    clock.t += 3600                                     # silent for an hour
+    past = api(hive, '/api/heartbeat/history?node=pi-01&since=%d&until=%d' % (start, start + 300)).get_json()
+    assert past['current_break'] is None
+    now = api(hive, '/api/heartbeat/history?node=pi-01&since=%d&until=%d' % (start, clock.t)).get_json()
+    assert now['current_break'] is not None
+
+
+def test_from_to_input_is_checked(hist):
+    hive, clock = hist
+    run_node(hive, clock, seconds=20)
+    t = int(clock.t)
+    base = '/api/heartbeat/history?node=pi-01'
+    assert api(hive, base + '&since=%d' % (t - 600)).status_code == 400            # until missing
+    assert api(hive, base + '&since=%d&until=%d' % (t, t - 600)).status_code == 400  # backwards
+    assert api(hive, base + '&since=%d&until=%d' % (t - 30, t)).status_code == 400   # under a minute
+    assert api(hive, base + '&since=%d&until=%d' % (t - 400 * 86400, t)).status_code == 400  # over 366 days
+    assert api(hive, base + '&since=x&until=%d' % t).status_code == 400
+    assert api(hive, '/api/heartbeat/history?node=nobody&since=%d&until=%d' % (t - 600, t)).status_code == 404

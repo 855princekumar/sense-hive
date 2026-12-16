@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.9.1 (2026-12-16)
+
+**Heartbeat history for any period**
+- The node's heartbeat history window has **From / to** next to 1 min to 30 days: pick two
+  dates and times, press **Show**. Up to 366 days. A day or less inside the hours every
+  heartbeat is kept is drawn heartbeat by heartbeat; longer or older periods by the hour.
+  **Export CSV** exports the same period. Nothing loads until Show is pressed, and a chosen
+  period is not refreshed every 30 seconds.
+- `GET /api/heartbeat/history?node=N&since=S&until=U` (Unix seconds): `range` is `custom`,
+  `until` stops at now, and a period that ended in the past shows no ongoing outage. 400 for
+  a missing date, a period under a minute or over 366 days; `range=` works as before.
 
 **Broker health on the dashboard**
 - The **Heartbeats** page has a **Brokers** panel: one row per heartbeat broker with its
