@@ -1149,8 +1149,8 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
         if custom:
             try:
                 return jsonify(rx.history(name, None, since=since, until=until))
-            except ValueError as e:
-                return jsonify({'error': str(e)}), 400
+            except ValueError:
+                return jsonify({'error': 'the period must be between 1 minute and %d days' % (MAX_PERIOD // 86400)}), 400
         return jsonify(rx.history(name, rng))
 
     @app.route('/api/heartbeat/export.csv')
