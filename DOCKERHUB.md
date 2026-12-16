@@ -34,7 +34,8 @@ under **Settings**.
 | `latest` | Latest release, multi-arch (amd64 + arm64) |
 | `demo` | The public demo in one container: SenseHive from `main`, a private broker, heartbeat agents, a PowerPulse node and an emulated fleet (amd64). `docker run -p 10000:10000 -e PORT=10000 devprincekumar/sense-hive:demo`, or try it live: https://sense-hive-latest.onrender.com |
 | `edge` | The `main` branch, multi-arch, not a release |
-| `1.9.0`, `1.9` | SenseHive 1.9.0, multi-arch |
+| `1.9.1`, `1.9` | SenseHive 1.9.1, multi-arch |
+| `1.9.0` | SenseHive 1.9.0, multi-arch |
 | `1.8.3`, `1.8` | SenseHive 1.8.3, multi-arch |
 | `1.8.2` | SenseHive 1.8.2 |
 | `1.7.0`, `1.7` | SenseHive 1.7.0 |
@@ -73,6 +74,11 @@ Apple Silicon). Docker picks the right architecture automatically.
 Watch the 3-minute demo: https://www.youtube.com/watch?v=sgDQT8vRx-k
 
 https://sense-hive-latest.onrender.com (sign in as `admin` / `admin123`): an emulated fleet, four real heartbeat agents and a PowerPulse node on a private broker. It is the `demo` tag above.
+
+## What's new in 1.9.1
+
+- The heartbeat history takes any period: **From / to** in the node's history window, and `since` and `until` (Unix seconds, up to 366 days) on `/api/heartbeat/history`. The CSV export follows the period.
+- The **Heartbeats** page has a **Brokers** panel with each heartbeat broker's health.
 
 ## What's new in 1.9.0
 

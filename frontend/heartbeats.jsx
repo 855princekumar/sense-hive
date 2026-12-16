@@ -37,15 +37,28 @@
     const WHATS = ['beats', 'minutes', 'events'];
     // Only known values reach the URL, every value is encoded, and the link can only
     // point at this SenseHive (same origin): nothing from the page can steer it.
-    function exportUrl(names, what, seconds) {
+    function exportUrl(names, what, seconds, period) {
         const now = Math.floor(Date.now() / 1000);
         const span = Math.max(60, Math.min(Math.floor(Number(seconds)) || 86400, 31 * 86400));
         const q = new URLSearchParams();
         q.set('nodes', names === 'all' ? 'all' : names.join(','));
         q.set('what', WHATS.includes(what) ? what : 'beats');
-        q.set('since', String(now - span));
-        q.set('until', String(now));
+        q.set('since', String(period ? period.since : now - span));
+        q.set('until', String(period ? period.until : now));
         return 'api/heartbeat/export.csv?' + q.toString();
+    }
+    // From / to (1.9.1): datetime-local values in the browser's time, sent as Unix seconds
+    const pad = (n) => String(n).padStart(2, '0');
+    function localInput(t) {
+        const d = new Date(t * 1000);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    function readPeriod(from, to) {
+        const since = Math.floor(new Date(from).getTime() / 1000), until = Math.floor(new Date(to).getTime() / 1000);
+        if (!Number.isFinite(since) || !Number.isFinite(until)) return { error: 'Pick both dates.' };
+        if (until - since < 60) return { error: 'To must be at least a minute after From.' };
+        if (until - since > 366 * 86400) return { error: 'Pick at most 366 days.' };
+        return { since, until };
     }
     function download(path) {
         const url = new URL(path, window.location.href);
@@ -140,16 +153,28 @@
         const [range, setRange] = useState('1h');
         const [data, setData] = useState(null);
         const [error, setError] = useState('');
+        const nowS = () => Math.floor(Date.now() / 1000);
+        const [from, setFrom] = useState(() => localInput(nowS() - 86400));
+        const [to, setTo] = useState(() => localInput(nowS()));
+        const [period, setPeriod] = useState(null);      // the From / to period shown, once Show is pressed
+        const custom = range === 'custom';
         useEffect(() => {
             let live = true;
-            const load = () => fetch(`api/heartbeat/history?node=${encodeURIComponent(node.name)}&range=${range}`)
+            if (custom && !period) { setData(null); return () => { live = false; }; }
+            const q = custom ? `since=${period.since}&until=${period.until}` : `range=${range}`;
+            const load = () => fetch(`api/heartbeat/history?node=${encodeURIComponent(node.name)}&${q}`)
                 .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
                 .then((d) => { if (live) { setData(d); setError(''); } })
                 .catch(() => live && setError('Could not load the history.'));
             setData(null); load();
-            const timer = setInterval(load, range === '1m' ? 5000 : 30000);
-            return () => { live = false; clearInterval(timer); };
-        }, [node.name, range]);
+            const timer = custom ? null : setInterval(load, range === '1m' ? 5000 : 30000);
+            return () => { live = false; if (timer) clearInterval(timer); };
+        }, [node.name, range, period]);
+        const show = () => {
+            const p = readPeriod(from, to);
+            if (p.error) { setError(p.error); return; }
+            setError(''); setPeriod(p);
+        };
         useEffect(() => {
             const onKey = (e) => e.key === 'Escape' && onClose();
             window.addEventListener('keydown', onKey);
@@ -162,7 +187,9 @@
                 <div className="font-semibold truncate">{value}</div>
             </div>
         );
-        const what = SPAN[range] <= 86400 ? 'beats' : 'minutes';
+        const span = custom ? (period ? period.until - period.since : 86400) : SPAN[range];
+        const what = span <= 86400 ? 'beats' : 'minutes';
+        const field = `rounded-lg border px-2 py-1 text-sm ${dark ? 'bg-gray-900 border-gray-600' : 'bg-white border-gray-300'}`;
         // On document.body, outside the animated view, so "fixed" always means the screen.
         return ReactDOM.createPortal(
             <div className="sh-overlay fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-3 sm:p-4" onClick={onClose}>
@@ -190,11 +217,26 @@
                                     {label}
                                 </button>
                             ))}
+                            <button role="tab" aria-selected={custom} data-range="custom"
+                                onClick={() => { if (!custom) { setData(null); setError(''); setPeriod(null); setRange('custom'); } }}
+                                className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${custom ? 'bg-blue-600 text-white' : dark ? 'bg-gray-700 hover:bg-gray-600' : 'bg-gray-100 hover:bg-gray-200'}`}>
+                                From / to
+                            </button>
                         </div>
+                        {custom && (
+                            <div className="flex flex-wrap items-end gap-2 text-sm" id="hbPeriod">
+                                <label className="flex flex-col gap-1">From
+                                    <input id="hbFrom" type="datetime-local" className={field} value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label>
+                                <label className="flex flex-col gap-1">To
+                                    <input id="hbTo" type="datetime-local" className={field} value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
+                                <button id="hbShow" onClick={show} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg font-medium">Show</button>
+                                <span className="text-xs text-gray-500 basis-full">Up to 366 days. Every heartbeat is shown for a day or less within the hours SenseHive keeps them; longer or older periods are drawn by the hour.</span>
+                            </div>
+                        )}
                         {error && <div className="text-red-500 text-sm">{error}</div>}
-                        {!data && !error && <div className="h-56 flex items-center justify-center text-gray-500 text-sm">Loading...</div>}
+                        {!data && !error && <div className="h-56 flex items-center justify-center text-gray-500 text-sm">{custom && !period ? 'Pick From and To, then press Show.' : 'Loading...'}</div>}
                         {data && (
-                            <div className="sh-fade-up space-y-4" key={range}>
+                            <div className="sh-fade-up space-y-4" key={custom && period ? 'c' + period.since + '-' + period.until : range}>
                                 <div className={`rounded-lg border ${borderClass} p-2`}><Chart data={data} dark={dark} /></div>
                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-sm">
                                     {stat('Uptime', data.uptime + ' %')}
@@ -231,7 +273,7 @@
                         )}
                     </div>
                     <div className={`flex flex-wrap justify-end gap-2 p-4 sm:p-5 border-t ${borderClass} flex-shrink-0`}>
-                        <button id="hbExportOne" onClick={() => download(exportUrl([node.name], what, SPAN[range]))}
+                        <button id="hbExportOne" disabled={custom && !period} onClick={() => download(exportUrl([node.name], what, span, custom ? period : null))}
                             className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
                             Export CSV ({what === 'beats' ? 'every heartbeat' : 'online minutes'})
                         </button>

@@ -161,6 +161,7 @@ SCHEMA = (
 KINDS = {'birth': 0, 'hb': 1, 'lwt': 2}
 KIND_NAMES = {v: k for k, v in KINDS.items()}
 RANGES = {'1m': 60, '1h': 3600, '1d': 86400, '7d': 7 * 86400, '30d': 30 * 86400}
+MIN_PERIOD, MAX_PERIOD = 60, 366 * 86400     # a From / to period (1.9.1)
 CSV_KINDS = ('beats', 'minutes', 'events')
 AGENT_INTERVAL = 10                     # the agent's default heartbeat interval, in seconds
 
@@ -880,14 +881,27 @@ class Receiver:
                                 (name, since, until)).fetchall()
         return ([dict(before)] if before else []) + [dict(r) for r in rows]
 
-    def history(self, name, rng, now=None):
-        """Chart data and figures for one node over a range ('1m' to '30d')."""
+    def history(self, name, rng, now=None, since=None, until=None):
+        """Chart data and figures for one node over a range ('1m' to '30d'), or over
+        any period: since and until in Unix seconds, until at most now (range 'custom')."""
         now = self.clock() if now is None else now
-        span = RANGES[rng]
-        since = now - span
+        real_now = now
+        if since is not None and until is not None:
+            until = min(float(until), now)
+            since = float(since)
+            rng, span = 'custom', until - since
+            if not MIN_PERIOD <= span <= MAX_PERIOD:
+                raise ValueError('the period must be between 1 minute and %d days' % (MAX_PERIOD // 86400))
+            now = until                               # the chart ends where the period ends
+        else:
+            span = RANGES[rng]
+            since = now - span
+        live = now >= real_now - 120                 # a period that ends now shows the outage going on
         out = {'node': name, 'range': rng, 'since': since, 'until': now,
                'events': self.node_events(name, since, now)}
-        detailed = span <= 86400 and self.beats_hours * 3600 >= min(span, 3600)
+        # every heartbeat is kept beats_hours: a period older than that is drawn by the hour
+        detailed = span <= 86400 and self.beats_hours * 3600 >= min(span, 3600) \
+            and (rng != 'custom' or since >= real_now - self.beats_hours * 3600)
         if detailed:
             beats = self.beats(name, since, now)
             # breaks are measured between heartbeats; a last will inside an outage does not split it
@@ -903,7 +917,7 @@ class Receiver:
                     if lwt:
                         br['lwt_at'] = lwt
                     breaks.append(br)
-            current = self.current_break(name, alive[-1] if alive else None, limit, now)
+            current = self.current_break(name, alive[-1] if alive else None, limit, now) if live else None
             if current:
                 breaks.append(current)
             lags = [b[2] for b in beats if b[2] is not None]
@@ -921,7 +935,7 @@ class Receiver:
                 up = len([m for m in range(h, h + 3600, 60) if m in minutes])
                 buckets.append([h, up, total])
             out.update(kind='hours', points=buckets,
-                       current_break=self.current_break(name, None, break_limit(None), now))
+                       current_break=self.current_break(name, None, break_limit(None), now) if live else None)
         mins = self.minutes(since, now).get(name, [])
         total = max(int(span // 60), 1)
         out['uptime'] = round(100.0 * min(len(mins), total) / total, 2)
@@ -1118,14 +1132,25 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
 
     @app.route('/api/heartbeat/history')
     def heartbeat_history():
-        """One node's heartbeats, breaks and uptime over 1m, 1h, 1d, 7d or 30d."""
+        """One node's heartbeats, breaks and uptime over 1m, 1h, 1d, 7d or 30d,
+        or between since and until (Unix seconds, 1.9.1)."""
         if not allowed():
             return jsonify({'error': 'Authentication required'}), 401
         name, rng = request.args.get('node', ''), request.args.get('range', '1h')
-        if rng not in RANGES:
+        custom = 'since' in request.args or 'until' in request.args
+        if custom:
+            since, until = number('since', None), number('until', None)
+            if since is None or until is None:
+                return jsonify({'error': 'give both since and until (Unix seconds)'}), 400
+        elif rng not in RANGES:
             return jsonify({'error': 'range must be one of ' + ', '.join(RANGES)}), 400
         if not rx.enabled or name not in rx.node_names():
             return jsonify({'error': 'Unknown node'}), 404
+        if custom:
+            try:
+                return jsonify(rx.history(name, None, since=since, until=until))
+            except ValueError:
+                return jsonify({'error': 'the period must be between 1 minute and %d days' % (MAX_PERIOD // 86400)}), 400
         return jsonify(rx.history(name, rng))
 
     @app.route('/api/heartbeat/export.csv')
