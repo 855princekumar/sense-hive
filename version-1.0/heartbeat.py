@@ -750,15 +750,15 @@ class Receiver:
         known = {broker_key(c): c for c in self.confs}
         merged = []
         for item in items:
+            entry = item
             if isinstance(item, dict) and 'password' not in item:
-                probe = dict(item)
                 try:
-                    k = broker_key(check_brokers([dict(probe, password='')], 'brokers')[0])
+                    k = broker_key(check_brokers([dict(item, password='')], 'brokers')[0])
                 except ValueError:
                     k = None
                 old = known.get(k)
-                item = dict(item, password=old['password'] if old else '')
-            merged.append(item)
+                entry = dict(item, password=old['password'] if old else '')
+            merged.append(entry)
         confs = check_brokers(merged, 'brokers')
         if not any(c['enabled'] for c in confs):
             raise ValueError('switch on at least one broker')
