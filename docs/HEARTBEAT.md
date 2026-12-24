@@ -228,6 +228,33 @@ the total of duplicates. The same figures are in `brokers` in `GET /api/heartbea
 Listening on public brokers is safe: every message is sealed with AES-GCM under its
 node's own key and the topics change every 10 minutes, so a broker only sees ciphertext.
 
+### Change the list from EdgeShell
+
+From 1.10 the list can change while SenseHive runs. EdgeShell (1.29.0, Fleet Setup,
+Heartbeat settings) sends the list an administrator edits there:
+
+```
+GET    /api/heartbeat/brokers   signed-in users, HEARTBEAT_API_TOKEN or HEARTBEAT_CONFIG_TOKEN
+PUT    /api/heartbeat/brokers   {"brokers": [...]}   HEARTBEAT_CONFIG_TOKEN only
+DELETE /api/heartbeat/brokers   back to HEARTBEAT_BROKERS   HEARTBEAT_CONFIG_TOKEN only
+```
+
+- The entries take the keys of `HEARTBEAT_BROKERS` plus `enabled` (`true`); a broker
+  switched off is kept in the list but not listened to.
+- An entry without `password` keeps the password SenseHive already has for that broker,
+  so a password never has to travel twice. `GET` never returns one (`has_password`).
+- A broker that did not change keeps its connection: no gap in heartbeats. A new or
+  changed one connects at once; one no longer listed is disconnected.
+- The list is kept in the database (`hb_settings`) and used after a restart instead of
+  `HEARTBEAT_BROKERS`, until `DELETE`. A saved list that no longer validates is reported
+  and the environment's list is used.
+- The same checks as `HEARTBEAT_BROKERS` apply, at least one broker must be switched on,
+  and a refused list changes nothing.
+- `HEARTBEAT_CONFIG_TOKEN` is the only credential that may change it (the read-only token
+  and a signed-in dashboard user cannot). Wrong tokens count towards the same lockout.
+
+The **Brokers** panel says where the list comes from.
+
 Restart SenseHive. The log says `Heartbeat receiver on`, and the **Heartbeats**
 page says `connected to the heartbeat broker`. The MQTT logger keeps working
 exactly as before.

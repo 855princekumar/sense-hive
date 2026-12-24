@@ -523,6 +523,11 @@
                         Duplicates: {status.duplicates || 0}
                     </span>
                 </div>
+                <p id="hbBrokersSource" className="text-xs text-gray-500 mb-2">
+                    {status.brokers_source === 'edgeshell'
+                        ? 'This list is managed in EdgeShell (Node Fleet, Fleet Setup, Heartbeat settings): add, remove, order and switch brokers there.'
+                        : "This list comes from SenseHive's settings (HEARTBEAT_BROKERS). With HEARTBEAT_CONFIG_TOKEN set, EdgeShell manages it from Fleet Setup."}
+                </p>
                 <ul className="space-y-2">
                     {list.map((b, i) => {
                         const ok = b.healthy;

@@ -76,6 +76,7 @@ Off unless `HEARTBEAT_MASTER_KEY` is set. See [Heartbeats](HEARTBEAT.md).
 | `HEARTBEAT_API_TOKEN` | empty | Bearer token for the read-only API, 32+ characters (secret) |
 | `HEARTBEAT_BROKER` / `HEARTBEAT_PORT` / `HEARTBEAT_TLS` | `broker.hivemq.com` / `8883` / `true` | Heartbeat broker (TLS, certificate verified) |
 | `HEARTBEAT_BROKERS` | empty | Several heartbeat brokers, all listened to at once (1.9): a JSON list of up to 8 `{"host", "port", "tls", "transport": "tcp" or "websockets", "path", "username", "password", "name"}`. Replaces the single-broker settings when set; a bad value is logged and they are used instead. See [Several brokers](HEARTBEAT.md#several-brokers) |
+| `HEARTBEAT_CONFIG_TOKEN` | empty | Bearer token (at least 32 characters, secret) that may change the broker list with `PUT /api/heartbeat/brokers` (1.10). EdgeShell holds it. Separate from the read-only `HEARTBEAT_API_TOKEN`; unset means nobody can change the list. See [Change the list from EdgeShell](HEARTBEAT.md#change-the-list-from-edgeshell) |
 | `HEARTBEAT_STALE_SECONDS` | `35` | No heartbeat for this long: `silent` |
 | `HEARTBEAT_KEEP_DAYS` | `30` | How long per-minute presence and events are kept |
 | `HEARTBEAT_BEATS_HOURS` | `48` | How long every single heartbeat is kept (charts up to 1 day, CSV); `0` keeps none. About 0.35 MB per node per day (0.7 MB for 48 hours, measured) |

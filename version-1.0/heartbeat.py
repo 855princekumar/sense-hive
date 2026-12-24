@@ -32,6 +32,11 @@ Settings (environment)
                             counts once ("duplicates"). Listening on public brokers is safe:
                             every message is sealed with AES-GCM under its node's key and the
                             topics change every 10 minutes, so a broker only sees ciphertext.
+    HEARTBEAT_CONFIG_TOKEN  bearer token (at least 32 characters, secret) that may change the
+                            broker list: PUT /api/heartbeat/brokers (1.10). EdgeShell holds it
+                            and sends the list an administrator edits there; SenseHive keeps it
+                            in its database (hb_settings) and it then replaces HEARTBEAT_BROKERS
+                            until DELETE /api/heartbeat/brokers. Unset: nobody can change it.
     HEARTBEAT_NODE_BROKER   host[:port] nodes use for the same broker, written into join
                             tokens, when it differs from HEARTBEAT_BROKER (e.g. SenseHive
                             reaches it by a Docker name, nodes by a public name). A join
@@ -192,7 +197,7 @@ def iso(t):
 
 HOST = re.compile(r'^[A-Za-z0-9.-]{1,253}$')
 BROKER_LABEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$')
-BROKER_KEYS = {'host', 'port', 'tls', 'transport', 'path', 'username', 'password', 'name'}
+BROKER_KEYS = {'host', 'port', 'tls', 'transport', 'path', 'username', 'password', 'name', 'enabled'}
 TRANSPORTS = ('tcp', 'websockets')
 MAX_BROKERS = 8
 
@@ -215,13 +220,24 @@ def parse_brokers(text):
         items = json.loads(text)
     except ValueError:
         raise ValueError('HEARTBEAT_BROKERS is not valid JSON') from None
+    return check_brokers(items)
+
+
+def broker_key(b):
+    """What makes two entries the same broker."""
+    return (b['host'].lower(), b['port'], b['transport'], b['path'] if b['transport'] == 'websockets' else '')
+
+
+def check_brokers(items, label='HEARTBEAT_BROKERS'):
+    """A list of broker settings, checked (the same rules for the environment and for
+    a list sent by EdgeShell). Raises ValueError that never repeats a value."""
     if not isinstance(items, list):
-        raise ValueError('HEARTBEAT_BROKERS must be a JSON list of brokers')
+        raise ValueError(f'{label} must be a JSON list of brokers')
     if len(items) > MAX_BROKERS:
-        raise ValueError(f'HEARTBEAT_BROKERS lists {len(items)} brokers, at most {MAX_BROKERS} are allowed')
+        raise ValueError(f'{label} lists {len(items)} brokers, at most {MAX_BROKERS} are allowed')
     out, seen = [], set()
     for i, item in enumerate(items, 1):
-        where = f'HEARTBEAT_BROKERS entry {i}'
+        where = f'{label} entry {i}'
         if not isinstance(item, dict):
             raise ValueError(f'{where} must be an object')
         unknown = set(item) - BROKER_KEYS
@@ -247,12 +263,15 @@ def parse_brokers(text):
         name = item.get('name', '')
         if not isinstance(name, str) or (name and not BROKER_LABEL.match(name)):
             raise ValueError(f'{where}: name must be 1 to 40 letters, digits, spaces, dots, dashes or underscores')
+        enabled = item.get('enabled', True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f'{where}: enabled must be true or false')
         key = (host.lower(), port, transport, path if transport == 'websockets' else '')
         if key in seen:
             raise ValueError(f'{where} repeats an earlier broker')
         seen.add(key)
         out.append({'name': name, 'host': host, 'port': port, 'tls': tls, 'transport': transport,
-                    'path': path, 'username': user.strip(), 'password': password})
+                    'path': path, 'username': user.strip(), 'password': password, 'enabled': enabled})
     return out
 
 
@@ -262,8 +281,8 @@ def brokers_from_env():
     try:
         listed = parse_brokers(os.getenv('HEARTBEAT_BROKERS', ''))
     except ValueError as e:
-        return [single_broker()], f'{e}; using HEARTBEAT_BROKER instead'
-    return (listed or [single_broker()]), ''
+        return [dict(single_broker(), enabled=True)], f'{e}; using HEARTBEAT_BROKER instead'
+    return (listed or [dict(single_broker(), enabled=True)]), ''
 
 
 class Link:
@@ -272,6 +291,7 @@ class Link:
 
     def __init__(self, rx, conf):
         self.rx = rx
+        self.conf = dict(conf)
         self.host, self.port, self.tls = conf['host'], conf['port'], conf['tls']
         self.transport, self.path = conf['transport'], conf['path']
         self.username, self._password = conf['username'], conf['password']
@@ -442,7 +462,9 @@ class Receiver:
         confs, self.config_error = brokers_from_env()
         if self.config_error and self.master is not None:
             print(f'heartbeat receiver: bad setting: {self.config_error}', flush=True)
-        self.links = [Link(self, conf) for conf in confs]
+        self.confs = confs                      # every broker, also the ones switched off (1.10)
+        self.source = 'environment'             # or 'edgeshell': a list EdgeShell sent and SenseHive kept
+        self.links = [Link(self, conf) for conf in confs if conf.get('enabled', True)]
         self.stale = _int('HEARTBEAT_STALE_SECONDS', 35)
         self.keep_days = max(_int('HEARTBEAT_KEEP_DAYS', 30), 1)
         self.beats_hours = min(max(_int('HEARTBEAT_BEATS_HOURS', 48), 0), 24 * 31)
@@ -500,8 +522,8 @@ class Receiver:
     def broker(self):
         """The broker as nodes reach it: host, port, TLS (what a join token carries).
         With several brokers it is the first one; nodes learn the others from their agent."""
-        confs, _ = brokers_from_env()
-        host, port, tls = confs[0]['host'], confs[0]['port'], confs[0]['tls']
+        first = self.links[0].conf if self.links else brokers_from_env()[0][0]
+        host, port, tls = first['host'], first['port'], first['tls']
         node = os.getenv('HEARTBEAT_NODE_BROKER', '').strip()
         if node:
             name, _, num = node.partition(':')
@@ -527,7 +549,19 @@ class Receiver:
             for col in ('binned_at', 'came_back_at'):          # the recycle bin (1.7)
                 if col not in cols:
                     conn.execute(f'ALTER TABLE hb_nodes ADD COLUMN {col} REAL')
+            conn.execute('CREATE TABLE IF NOT EXISTS hb_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
             conn.commit()
+            row = conn.execute("SELECT value FROM hb_settings WHERE key = 'brokers'").fetchone()
+        if row is not None:                             # the list EdgeShell sent last (1.10)
+            try:
+                confs = check_brokers(json.loads(row['value']), 'the saved broker list')
+                if not any(c['enabled'] for c in confs):
+                    raise ValueError('the saved broker list has no broker switched on')
+                self.confs, self.source = confs, 'edgeshell'
+                self.links = [Link(self, c) for c in confs if c['enabled']]
+            except ValueError as e:
+                self.incident('bad setting', f'{e}; using the environment')
+        with self.db() as conn:
             for r in conn.execute('SELECT * FROM hb_nodes'):
                 self.tracker.nodes[r['name']] = {
                     'session': r['session'] or 0, 'last_t': r['last_t'] or 0,
@@ -693,6 +727,86 @@ class Receiver:
                 link.connect()
             except Exception as e:
                 link._down(f'could not start the connection: {type(e).__name__}: {e}')
+
+    # ------------------------------------------------------------------ the broker list (1.10)
+    def brokers_view(self):
+        """Every broker as EdgeShell and the dashboard show it: never a password."""
+        live = {broker_key(link.conf): link for link in self.links}
+        out = []
+        for c in self.confs:
+            link = live.get(broker_key(c))
+            out.append({'name': c['name'], 'host': c['host'], 'port': c['port'], 'tls': c['tls'],
+                        'transport': c['transport'], 'path': c['path'], 'enabled': c['enabled'],
+                        'username': c['username'], 'has_password': bool(c['password']),
+                        'healthy': bool(link and link.healthy())})
+        return {'source': self.source, 'brokers': out, 'max': MAX_BROKERS}
+
+    def set_brokers(self, items):
+        """Replace the broker list (from EdgeShell). An entry without "password" keeps the
+        password SenseHive already has for that broker. Returns the new view; ValueError
+        (never repeating a value) when the list is not valid."""
+        if not isinstance(items, list):
+            raise ValueError('brokers must be a list')
+        known = {broker_key(c): c for c in self.confs}
+        merged = []
+        for item in items:
+            entry = item
+            if isinstance(item, dict) and 'password' not in item:
+                try:
+                    k = broker_key(check_brokers([dict(item, password='')], 'brokers')[0])
+                except ValueError:
+                    k = None
+                old = known.get(k)
+                entry = dict(item, password=old['password'] if old else '')
+            merged.append(entry)
+        confs = check_brokers(merged, 'brokers')
+        if not any(c['enabled'] for c in confs):
+            raise ValueError('switch on at least one broker')
+        with self.db() as conn:
+            conn.execute("INSERT OR REPLACE INTO hb_settings (key, value) VALUES ('brokers', ?)", (json.dumps(confs),))
+            conn.commit()
+        self._swap(confs, 'edgeshell')
+        return self.brokers_view()
+
+    def clear_brokers(self):
+        """Forget the list EdgeShell sent: back to the environment's brokers."""
+        with self.db() as conn:
+            conn.execute("DELETE FROM hb_settings WHERE key = 'brokers'")
+            conn.commit()
+        confs, self.config_error = brokers_from_env()
+        self._swap(confs, 'environment')
+        return self.brokers_view()
+
+    def _swap(self, confs, source):
+        """Stop the brokers no longer wanted, keep the ones that did not change, start the new ones."""
+        keep = {broker_key(link.conf) + (link.conf['username'], link.conf['password'], link.conf['tls']): link
+                for link in self.links}
+        links, stop = [], list(self.links)
+        for c in confs:
+            if not c['enabled']:
+                continue
+            link = keep.get(broker_key(c) + (c['username'], c['password'], c['tls']))
+            if link is not None:
+                link.conf, link.label = dict(c), c['name'] or c['host']
+                stop.remove(link)
+            else:
+                link = Link(self, c)
+                if self._factory is not None and self.enabled:
+                    try:
+                        link.connect()
+                    except Exception as e:
+                        link._down(f'could not start the connection: {type(e).__name__}: {e}')
+            links.append(link)
+        with self.lock:
+            self.confs, self.source, self.links = confs, source, links
+        for link in stop:
+            for step in ('loop_stop', 'disconnect'):
+                try:
+                    getattr(link.client, step)()
+                except Exception:                   # nosec B110 - a client being dropped may already be dead
+                    pass
+            link.client = None
+        self.incident('brokers changed', 'listening on ' + (', '.join(link.label for link in links) or 'none'))
 
     def loop_alive(self):
         """Whether the network thread of at least one broker's client runs."""
@@ -989,6 +1103,15 @@ class Receiver:
             return False
         return hmac.compare_digest(header[7:].strip().encode(), token.encode())
 
+    @staticmethod
+    def config_token_ok(header):
+        """HEARTBEAT_CONFIG_TOKEN (1.10): the only credential that may change the broker
+        list. Separate from the read-only HEARTBEAT_API_TOKEN; unset means nobody can."""
+        token = os.getenv('HEARTBEAT_CONFIG_TOKEN', '')
+        if len(token) < 32 or not header or not header.startswith('Bearer '):
+            return False
+        return hmac.compare_digest(header[7:].strip().encode(), token.encode())
+
 
 def register(app, get_db, login_ok, client_factory, data_dir=None):
     """Add the read-only API to the Flask app and return the receiver."""
@@ -1047,8 +1170,50 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
         if not allowed():
             return jsonify({'error': 'Authentication required'}), 401
         return jsonify(dict(rx.health(), rejected=rx.rejected, flooded=rx.flooded, duplicates=rx.duplicates,
+                            brokers_source=rx.source,
                             nodes=len(rx.tracker.nodes),
                             incidents=rx.incidents()))
+
+    def config_allowed():
+        """The write token for the broker list, with the same lockout as the read token."""
+        header = request.headers.get('Authorization', '')
+        if not header:
+            return False
+        now, ip = time.time(), client()
+        with bad_lock:
+            recent = [t for t in bad_tokens.get(ip, []) if now - t < 900]
+            if len(recent) >= 20:
+                bad_tokens[ip] = recent
+                return False
+            if rx.config_token_ok(header):
+                return True
+            recent.append(now)
+            bad_tokens[ip] = recent
+        return False
+
+    @app.route('/api/heartbeat/brokers', methods=['GET', 'PUT', 'DELETE'])
+    def heartbeat_brokers():
+        """The brokers SenseHive listens on (1.10). GET: signed-in users, the read token or the
+        config token, never a password. PUT (a new list) and DELETE (back to the environment's
+        list): HEARTBEAT_CONFIG_TOKEN only, which EdgeShell holds."""
+        if request.method == 'GET':
+            if not (allowed() or config_allowed()):
+                return jsonify({'error': 'Authentication required'}), 401
+            return jsonify(dict(rx.brokers_view(), editable=len(os.getenv('HEARTBEAT_CONFIG_TOKEN', '')) >= 32))
+        if not config_allowed():
+            return jsonify({'error': 'The broker list is changed from EdgeShell (HEARTBEAT_CONFIG_TOKEN)'}), 401
+        try:
+            if request.method == 'DELETE':
+                view = rx.clear_brokers()
+            else:
+                data = request.get_json(silent=True) or {}
+                view = rx.set_brokers(data.get('brokers'))
+        except ValueError as e:
+            # The reason goes to the incident log (status, signed-in users), never into the reply
+            rx.incident('broker list refused', str(e)[:300])
+            return jsonify({'success': False, 'error': 'The broker list is not valid; the reason is in the '
+                                                       'heartbeat incidents (/api/heartbeat/status).'}), 400
+        return jsonify(dict(view, success=True))
 
     @app.route('/api/heartbeat/join', methods=['GET', 'POST'])
     def heartbeat_join():

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.0 (2026-12-24)
+
+**The broker list from EdgeShell**
+- `PUT /api/heartbeat/brokers` takes a new list of heartbeat brokers while SenseHive runs,
+  with the new `HEARTBEAT_CONFIG_TOKEN` (EdgeShell 1.29.0 sends the list an administrator
+  edits in Fleet Setup). `GET` shows it without passwords; `DELETE` goes back to
+  `HEARTBEAT_BROKERS`. Each entry may be switched off (`enabled: false`).
+- A broker that did not change keeps its connection, a new one connects at once and one
+  no longer listed is disconnected: no restart and no gap in heartbeats.
+- An entry sent without a password keeps the one SenseHive has. The list is kept in the
+  database and used after a restart; a list that does not validate changes nothing.
+- Only `HEARTBEAT_CONFIG_TOKEN` can change it: the read-only `HEARTBEAT_API_TOKEN` and a
+  signed-in dashboard user cannot. Unset, nobody can.
+- The **Brokers** panel on the Heartbeats page says whether the list is managed in
+  EdgeShell or comes from SenseHive's settings.
+
 ## 1.9.1 (2026-12-16)
 
 **Heartbeat history for any period**
