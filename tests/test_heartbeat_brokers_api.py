@@ -81,8 +81,9 @@ def test_a_bad_list_changes_nothing(hive, body):
     rx = hive.heartbeat_receiver
     before = [link.host for link in rx.links]
     r = call(hive, 'PUT', body)
-    assert r.status_code == 400 and r.get_json()['success'] is False
+    assert r.status_code == 400 and r.get_json()['success'] is False and 'incidents' in r.get_json()['error']
     assert [link.host for link in rx.links] == before and rx.source == 'environment'
+    assert rx.incidents(1)[0]['kind'] == 'broker list refused'
 
 
 def test_delete_goes_back_to_the_environment(hive):

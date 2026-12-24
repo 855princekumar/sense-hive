@@ -1209,7 +1209,10 @@ def register(app, get_db, login_ok, client_factory, data_dir=None):
                 data = request.get_json(silent=True) or {}
                 view = rx.set_brokers(data.get('brokers'))
         except ValueError as e:
-            return jsonify({'success': False, 'error': str(e)}), 400
+            # The reason goes to the incident log (status, signed-in users), never into the reply
+            rx.incident('broker list refused', str(e)[:300])
+            return jsonify({'success': False, 'error': 'The broker list is not valid; the reason is in the '
+                                                       'heartbeat incidents (/api/heartbeat/status).'}), 400
         return jsonify(dict(view, success=True))
 
     @app.route('/api/heartbeat/join', methods=['GET', 'POST'])
