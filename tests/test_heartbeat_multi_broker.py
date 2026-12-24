@@ -74,7 +74,7 @@ def test_brokers_are_parsed_with_defaults():
                                               {'host': '10.0.0.5', 'port': 9001, 'tls': False,
                                                'transport': 'websockets', 'name': 'lab broker'}]))
     assert got[0] == {'name': '', 'host': 'a.example.com', 'port': 1883, 'tls': True, 'transport': 'tcp',
-                      'path': '/mqtt', 'username': '', 'password': ''}
+                      'path': '/mqtt', 'username': '', 'password': '', 'enabled': True}
     assert got[1]['transport'] == 'websockets' and got[1]['tls'] is False and got[1]['name'] == 'lab broker'
     assert heartbeat.parse_brokers('') == [] and heartbeat.parse_brokers('  ') == [] and heartbeat.parse_brokers('[]') == []
 
