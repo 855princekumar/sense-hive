@@ -80,35 +80,39 @@ local.
 ## Where SenseHive differs from the pack: ci/redteam.json
 
 [ci/redteam.json](../ci/redteam.json) adapts the web pack to SenseHive. It changes no verdict
-argument and lowers nothing to `gap`; it skips three attacks the 0.2.0 probes cannot judge on
-SenseHive, each with its reason printed in every report:
+argument and lowers nothing to `gap`.
+
+- **WEB-AUTH-LOCKOUT** is pointed at SenseHive's sign-in: `path: /api/login`,
+  `body_format: json`, fields `username` and `password` (location arguments only; the statuses
+  that count as a lockout and the 8 attempts stay as the pack sets them).
+- Two attacks the 0.2.0 probes cannot judge on SenseHive are skipped, each with its reason
+  printed in every report:
 
 | Attack | Why the probe cannot judge it | How the defense is checked instead |
 | ------ | ----------------------------- | ---------------------------------- |
-| WEB-AUTH-LOCKOUT | the probe posts form fields; `POST /api/login` reads a JSON body and answers 400 to form data before checking any password, so no attempt counts | `tests/test_security.py` (5 bad sign-ins per user or IP, then 429 for 15 minutes); by hand on the disposable instance: 401, 401, 401, 401, 401, then 429 |
 | WEB-COOKIE-FLAGS | the session cookie is set only after a successful sign-in, which the probe does not do, so it sees no `Set-Cookie` | by hand after a sign-in: `HttpOnly; Path=/; SameSite=Lax`. `Secure` is added by `SENSEHIVE_COOKIE_SECURE=true`, which [SECURITY.md](SECURITY.md#behind-a-reverse-proxy) requires behind HTTPS (the test target is plain HTTP). `tests/test_security.py` checks all three flags |
 | WEB-CSRF | there are no HTML forms: the pages are React and send JSON to `/api/*` | `security.cross_site`: a POST, PUT or DELETE with a foreign `Origin` or `Sec-Fetch-Site: cross-site` gets 403 (by hand: `POST /api/logout` with `Origin: http://evil.example.com` answered 403 "Cross-site request refused"), plus the `SameSite=Lax` cookie |
 
-A JSON body option for edge-redteam's lockout probe would let WEB-AUTH-LOCKOUT run here; it is
-noted for edge-redteam.
+The lockout itself (5 bad sign-ins per user or per IP, then 429 for 15 minutes) is also covered
+by `tests/test_security.py`.
 
 ## Latest local results
 
-Run on 2026-12-28 at 11:12 UTC with edge-redteam 0.2.0 (local clone, branch `feat/0.2.0`,
-commit 7a7a2d9, before the v0.2.0 tag), against SenseHive 1.10.0 built from this branch
+Run on 2026-12-28 at 11:37 UTC with edge-redteam 0.2.0 (local clone, branch `feat/0.2.0`,
+commit 40bae77, before the v0.2.0 tag), against SenseHive 1.10.0 built from this branch
 (`ci/redteam/up.sh app`, the `version-1.0` image) and Mosquitto 2.0.20 with
 `ci/redteam/mosquitto.conf` and a throwaway login, both on 127.0.0.1.
 
 | Pack | Attacks | Held (stopped or detected) | Gap | Failed | Error | Skipped |
 | ---- | ------: | -------------------------: | --: | -----: | ----: | ------: |
-| web  | 7  | 4 | 0 | 0 | 0 | 3 |
+| web  | 7  | 5 | 0 | 0 | 0 | 2 |
 | mqtt | 4  | 2 | 2 | 0 | 0 | 0 |
-| **Total** | **11** | **6** | **2** | **0** | **0** | **3** |
+| **Total** | **11** | **7** | **2** | **0** | **0** | **2** |
 
 | ID | Expected | Result | Evidence | Reason (profile) |
 | -- | -------- | ------ | -------- | ---------------- |
 | WEB-HEADERS | stopped | stopped | HTTP 302; all checked security headers present (CSP, nosniff, frame options, referrer policy; HSTS is not checked over plain HTTP) | |
-| WEB-AUTH-LOCKOUT | stopped | skipped | not run | the probe posts form fields, `/api/login` takes JSON (above) |
+| WEB-AUTH-LOCKOUT | stopped | stopped | locked out after bad logins (statuses: 401, 401, 401, 401, 401, 429) | |
 | WEB-COOKIE-FLAGS | stopped | skipped | not run | the cookie is set only after a sign-in (above) |
 | WEB-CSRF | stopped | skipped | not run | no HTML forms; cross-site requests get 403 (above) |
 | WEB-OPEN-REDIRECT | stopped | stopped | HTTP 302; no off-site redirect through `next` | |
@@ -121,16 +125,30 @@ commit 7a7a2d9, before the v0.2.0 tag), against SenseHive 1.10.0 built from this
 
 ### ZAP baseline
 
-Not run locally on 2026-12-28: pulling `ghcr.io/zaproxy/zaproxy:stable` timed out (a TLS
-handshake timeout, then a stalled pull) and the local Docker engine stopped answering, so there
-is no local ZAP result to report. The zap job in `redteam.yml` runs it in CI with the shared
-rules and [ci/zap-rules.conf](../ci/zap-rules.conf) (which adds and lowers nothing); its result
-is in that job's log. Fill this in from the first CI run or the next local run.
+Run on 2026-12-28 at 11:44 UTC with `ghcr.io/zaproxy/zaproxy:stable` (`zap-baseline.py -I`),
+edge-redteam's shared `zap/baseline.conf` plus [ci/zap-rules.conf](../ci/zap-rules.conf),
+against the same disposable SenseHive (reached as `host.docker.internal` from Docker Desktop).
+9 URLs: **0 FAIL, 4 WARN, 63 PASS**, 1 rule ignored by the shared baseline (10049, cacheability).
+
+| Rule | Level | Risk | Evidence | Note |
+| ---- | ----- | ---- | -------- | ---- |
+| 10036 Server leaks version information | WARN | Low | `Server: Werkzeug/3.1.9 Python/3.14.11` on every response | the image serves with `app.run` (Werkzeug's built-in server), which names itself and the Python version. `/api/health` hides SenseHive's own version from anonymous callers; this header still gives the server and Python versions |
+| 10055 CSP: style-src unsafe-inline | WARN | Medium | `style-src 'self' 'unsafe-inline'` | scripts are `'self'` only; inline styles are allowed by SenseHive's CSP |
+| 90004 Cross-Origin-Embedder-Policy missing | WARN | Low | no `Cross-Origin-Embedder-Policy` header | COOP and CORP are set; COEP is not |
+| 10109 Modern web application | WARN | Informational | `<script src="static/vendor/react.js">` | informational: the page is a JavaScript app |
+
+With `-I` warnings do not fail the scan, so the zap job passes on this result; a FAIL rule
+would fail it.
 
 ## Open findings
 
-None from this run: no attack failed, and the profile marks nothing as an open finding. The
-ZAP baseline was not run locally (above). Observations for the maintainer, not counted as findings:
+None from this run: no attack failed, the profile marks nothing as an open finding, and the
+ZAP baseline had no FAIL. Observations for the maintainer, not counted as findings:
+
+- Every response carries `Server: Werkzeug/3.1.9 Python/3.14.11` (ZAP 10036): the image runs
+  Werkzeug's built-in server, which names itself and the Python version.
+- The CSP allows inline styles (`style-src 'unsafe-inline'`, ZAP 10055) and there is no
+  `Cross-Origin-Embedder-Policy` header (ZAP 90004).
 
 - The session cookie has no `Secure` flag unless `SENSEHIVE_COOKIE_SECURE=true` is set. That
   is the documented default for plain HTTP on a LAN; [SECURITY.md](SECURITY.md) asks for it
@@ -153,9 +171,11 @@ REDTEAM_ENV_FILE=/tmp/rt-mqtt.env sh ci/redteam/up.sh broker 18111   # login req
 set -a; . /tmp/rt-mqtt.env; set +a      # EDGE_REDTEAM_MQTT_USERNAME / _PASSWORD
 /tmp/rt/bin/edge-redteam run mqtt --target 127.0.0.1:18111 --name sense-hive --out report/mqtt
 
-# the ZAP baseline (on Docker Desktop use host.docker.internal instead of 127.0.0.1)
-docker run --rm --network host -v "$PWD:/zap/wrk" ghcr.io/zaproxy/zaproxy:stable \
-  zap-baseline.py -t http://127.0.0.1:18110 -c ci/zap-rules.conf -I
+# the ZAP baseline: the shared rules plus ours, as the zap job builds them
+# (on Docker Desktop drop --network host and use host.docker.internal instead of 127.0.0.1)
+mkdir -p /tmp/zap && cat ./edge-redteam/zap/baseline.conf ci/zap-rules.conf > /tmp/zap/rules.conf
+docker run --rm --network host -v /tmp/zap:/zap/wrk ghcr.io/zaproxy/zaproxy:stable \
+  zap-baseline.py -t http://127.0.0.1:18110 -c rules.conf -I
 
 sh ci/redteam/up.sh down 18110 18111   # remove both containers
 rm /tmp/rt-mqtt.env

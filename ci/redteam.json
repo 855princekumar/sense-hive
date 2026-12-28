@@ -2,7 +2,12 @@
   "name": "sense-hive",
   "attacks": {
     "WEB-AUTH-LOCKOUT": {
-      "skip": "edge-redteam 0.2.0 posts the login as form fields; SenseHive signs in with POST /api/login and a JSON body, and answers 400 to form data before any password is checked, so the probe cannot reach the lockout. The lockout (5 bad sign-ins per user or per IP, then 429 for 15 minutes) is tested in tests/test_security.py and was seen by hand on the disposable instance: 401 x5, then 429. See docs/SECURITY-TESTING.md"
+      "args": {
+        "path": "/api/login",
+        "body_format": "json",
+        "user_field": "username",
+        "pw_name": "password"
+      }
     },
     "WEB-COOKIE-FLAGS": {
       "skip": "SenseHive sets its session cookie only after a successful sign-in, which the probe does not do, so it sees no Set-Cookie. Seen by hand after a sign-in on the disposable instance: HttpOnly; Path=/; SameSite=Lax. Secure is added by SENSEHIVE_COOKIE_SECURE=true, which docs/SECURITY.md requires behind HTTPS (this target is plain HTTP); tests/test_security.py checks all three flags. See docs/SECURITY-TESTING.md"

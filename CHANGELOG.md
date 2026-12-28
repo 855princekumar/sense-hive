@@ -12,7 +12,7 @@
   `Open confirmed findings: 0` (a job in `cd.yml` that every publish job needs). The next
   release needs the first one.
 - [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): what is tested, the CI flow and the
-  latest local results (11 attacks: 6 held, 2 known gaps the pack expects, 3 skipped with
+  latest local results (11 attacks: 7 held, 2 known gaps the pack expects, 2 skipped with
   reasons, 0 failed).
 
 ## 1.10.0 (2026-12-24)
