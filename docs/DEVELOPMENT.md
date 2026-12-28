@@ -149,4 +149,11 @@ the heartbeat agent on a systemd node against this SenseHive.
 Every push to `main` publishes `devprincekumar/sense-hive:edge` and the public
 demo image `:demo` (and calls the demo host's deploy hook when `DEMO_DEPLOY_HOOK`
 is set). Tags `vX.Y.Z` publish the multi-arch image, the Docker Hub description,
-the PyPI package and a GitHub release (`cd.yml`).
+the PyPI package and a GitHub release (`cd.yml`), but only after the release audit
+gate passes: `docs/audits/X.Y.Z.md` must exist on the tag with the line
+`Open confirmed findings: 0`. There is none yet, so the next release needs one
+first ([docs/audits/README.md](audits/README.md)).
+
+The Red team workflow (`redteam.yml`) runs edge-redteam's web and mqtt packs and
+the shared OWASP ZAP baseline on every pull request and push to `main`; see
+[Security testing](SECURITY-TESTING.md).
