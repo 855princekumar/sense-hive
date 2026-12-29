@@ -21,30 +21,30 @@ concurrency:
 jobs:
   web:
     name: edge-redteam web pack (the dashboard)
-    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
     with:
       packs: web
       target: http://127.0.0.1:5000
       profile: ci/redteam.json                  # where SenseHive differs from the pack, with reasons
       start_command: sh ci/redteam/up.sh app 5000
       health_url: http://127.0.0.1:5000/api/health
-      edge_redteam_ref: v0.2.0
+      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
 
   mqtt:
     name: edge-redteam mqtt pack (a broker with the documented login-required config)
-    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
     with:
       packs: mqtt
       target: 127.0.0.1:1883
       start_command: sh ci/redteam/up.sh broker 1883   # ci/redteam/mosquitto.conf; waits for the port
-      edge_redteam_ref: v0.2.0
+      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
 
   zap:
     name: Shared OWASP ZAP baseline (the dashboard)
-    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
     with:
       target_url: http://127.0.0.1:5000
       start_command: sh ci/redteam/up.sh app 5000
       health_url: http://127.0.0.1:5000/api/health
       rules_file: ci/zap-rules.conf
-      edge_redteam_ref: v0.2.0
+      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
