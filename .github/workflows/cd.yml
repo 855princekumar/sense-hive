@@ -3,6 +3,8 @@ name: CD
 # main  -> devprincekumar/sense-hive:edge, and :demo (the public demo, demo/Dockerfile)
 # vX.Y.Z tag -> devprincekumar/sense-hive:X.Y.Z, X.Y, latest, arm-pi-5 (multi-arch),
 #               Docker Hub description, PyPI (sensehive-iot) and a GitHub release
+# A tag publishes only when docs/audits/X.Y.Z.md exists with the line
+# "Open confirmed findings: 0" (edge-redteam's release audit gate, docs/audits/README.md).
 on:
   push:
     branches: [main]
@@ -23,9 +25,20 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  audit-gate:
+    name: Release audit (docs/audits/X.Y.Z.md, zero open findings)
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: 855princekumar/edge-redteam/.github/workflows/release-audit.yml@v0.2.0
+    with:
+      version: ${{ github.ref_name }}
+      audits_dir: docs/audits
+      edge_redteam_ref: v0.2.0
+
   docker:
     name: Publish Docker image
-    needs: ci
+    needs: [ci, audit-gate]
+    # main and manual runs skip the audit gate (no release); a tag needs it to pass
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04          # pinned: 26.04 runners lack Python 3.9 and Playwright 1.55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -77,8 +90,8 @@ jobs:
 
   demo:
     name: Publish the public demo image
-    needs: ci
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: [ci, audit-gate]
+    if: ${{ !cancelled() && !failure() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04          # pinned: 26.04 runners lack Python 3.9 and Playwright 1.55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -105,7 +118,7 @@ jobs:
 
   pypi:
     name: Publish to PyPI
-    needs: ci
+    needs: [ci, audit-gate]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04          # pinned: 26.04 runners lack Python 3.9 and Playwright 1.55
     environment: pypi

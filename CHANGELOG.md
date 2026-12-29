@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Security testing with edge-redteam**
+- New Red team workflow (`redteam.yml`, edge-redteam 0.2.0 pinned by tag) on every pull
+  request and push to `main`: the web pack against a disposable dashboard (profile
+  `ci/redteam.json`), the mqtt pack against a broker with the documented login-required
+  config (`ci/redteam/mosquitto.conf`, a throwaway login per run), and the shared OWASP ZAP
+  baseline. All on 127.0.0.1 in the runner (`ci/redteam/up.sh`).
+- Releases are gated: a tag publishes only when `docs/audits/X.Y.Z.md` exists with
+  `Open confirmed findings: 0` (a job in `cd.yml` that every publish job needs). The next
+  release needs the first one.
+- [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): what is tested, the CI flow and the
+  latest local results (11 attacks: 7 held, 2 known gaps the pack expects, 2 skipped with
+  reasons, 0 failed).
+
 ## 1.10.0 (2026-12-24)
 
 **The broker list from EdgeShell**

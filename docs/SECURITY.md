@@ -162,6 +162,11 @@ CI runs CodeQL, Bandit, pip-audit, ruff, the regression tests, the browser UI
 test (including CSP violations) and a front-end build check; Dependabot and
 GitHub secret scanning are on. See [Development](DEVELOPMENT.md#ci).
 
+The Red team workflow attacks a disposable copy with
+[edge-redteam](https://github.com/855princekumar/edge-redteam) (web and mqtt packs, the shared
+OWASP ZAP baseline), and a release tag publishes only with an audit report that has zero open
+findings: see [Security testing](SECURITY-TESTING.md) and [audits](audits/README.md).
+
 ## Build-time dependencies
 
 `node_modules` is only used to build `version-1.0/static`; none of it ships in

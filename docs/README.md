@@ -9,6 +9,7 @@
 | [Heartbeats, the read API and EdgeShell](HEARTBEAT.md) | How the heartbeat agent works, how SenseHive finds nodes by itself, the read API with examples for other tools, and EdgeShell |
 | [Performance and resource use](PERFORMANCE.md) | Measured CPU, memory, API times and storage, how to size, and how to repeat the test |
 | [Security](SECURITY.md) | Sign-in hardening, sessions and cookies, the browser policy (CSP), running behind a proxy, reporting a problem |
+| [Security testing](SECURITY-TESTING.md) | The edge-redteam attack packs, the ZAP baseline, the release audit gate ([audits](audits/README.md)) and the latest real results |
 | [Development and testing](DEVELOPMENT.md) | Project layout, the front-end build, the theme, linting, the test suites and CI |
 | [The public demo](../demo/README.md) | The [live demo](https://sense-hive-latest.onrender.com): what runs in it, how visitors are kept from changing it, how to run and test it |
 | [Architecture decisions](adr/README.md) | Why SenseHive is built the way it is (ADRs) |
