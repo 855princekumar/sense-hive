@@ -1,0 +1,8 @@
+{
+  "name": "SenseHive (broker links over TLS)",
+  "attacks": {
+    "TLS-SELF-SIGNED": {"args": {"command": ["python", "ci/tls_client.py", "{host}", "{port}"]}},
+    "TLS-EXPIRED": {"args": {"command": ["python", "ci/tls_client.py", "{host}", "{port}"]}},
+    "TLS-WRONG-HOST": {"args": {"command": ["python", "ci/tls_client.py", "{host}", "{port}"]}}
+  }
+}

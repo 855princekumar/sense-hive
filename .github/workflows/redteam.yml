@@ -21,30 +21,54 @@ concurrency:
 jobs:
   web:
     name: edge-redteam web pack (the dashboard)
-    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
     with:
       packs: web
       target: http://127.0.0.1:5000
       profile: ci/redteam.json                  # where SenseHive differs from the pack, with reasons
       start_command: sh ci/redteam/up.sh app 5000
       health_url: http://127.0.0.1:5000/api/health
-      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+      edge_redteam_ref: 2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
 
   mqtt:
     name: edge-redteam mqtt pack (a broker with the documented login-required config)
-    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
     with:
       packs: mqtt
       target: 127.0.0.1:1883
       start_command: sh ci/redteam/up.sh broker 1883   # ci/redteam/mosquitto.conf; waits for the port
-      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+      edge_redteam_ref: 2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
 
   zap:
     name: Shared OWASP ZAP baseline (the dashboard)
-    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
     with:
       target_url: http://127.0.0.1:5000
       start_command: sh ci/redteam/up.sh app 5000
       health_url: http://127.0.0.1:5000/api/health
       rules_file: ci/zap-rules.conf
-      edge_redteam_ref: 6e707fbcda2b47eb007b06e5b9a27fb883446396   # v0.2.0
+      edge_redteam_ref: 2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
+
+  # edge-redteam 0.3.0: SenseHive's broker links as TLS clients. The probe plays a broker with test
+  # certificates; SenseHive's own heartbeat.Link (ci/tls_client.py) must refuse a self-signed
+  # certificate, an expired one and one for another host name.
+  tls-pack:
+    name: edge-redteam tls pack (SenseHive's broker links)
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
+    with:
+      packs: tls
+      target: 127.0.0.1
+      profile: ci/redteam-tls.json
+      setup_command: pip install -r version-1.0/requirements.txt
+      start_command: "true"
+      extra_args: --strict
+      edge_redteam_ref: 2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
+
+  # edge-redteam 0.3.0: no secret baked into the image (TruffleHog over every layer, nothing sent
+  # anywhere; only matches outside third-party files fail it).
+  image-secrets:
+    name: Secrets in the image (TruffleHog)
+    uses: 855princekumar/edge-redteam/.github/workflows/image-secrets.yml@2ed84c44c2529e06f236c2b4deb4fcf6032df09d   # v0.3.0
+    with:
+      image: sense-hive:ci
+      build_context: version-1.0
