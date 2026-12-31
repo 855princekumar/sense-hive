@@ -183,3 +183,24 @@ rm /tmp/rt-mqtt.env
 
 `edge-redteam run` exits non-zero when any defense failed; `report/*/report.md` is the table
 above. The release gate runs locally too: `python -m edge_redteam audit-gate --version X.Y.Z --dir docs/audits`.
+
+## Broker links as TLS clients, and the image (edge-redteam 0.3.0)
+
+SenseHive connects out to public brokers over TLS. edge-redteam's `tls` pack plays a broker on
+127.0.0.1 with test certificates, and `ci/tls_client.py` connects with SenseHive's own broker
+link (`heartbeat.Link`, which calls paho's `tls_set()`: the system CA store, the certificate and
+host name verified). Each attack first checks that the link accepts a certificate it should (the
+control), then that it refuses a bad one.
+
+| Attack | Result (local run, 1 January 2027) | Why it was refused |
+| --- | --- | --- |
+| TLS-SELF-SIGNED | stopped | unknown certificate authority |
+| TLS-EXPIRED | stopped | certificate expired |
+| TLS-WRONG-HOST | stopped | certificate for another host name |
+
+The image is scanned for baked-in secrets on every change (`image-secrets`, TruffleHog over every
+layer, verification off so nothing is sent anywhere): on 31 December 2026 the 1.10.0 image had 6
+matches, all in third-party files (package lists, pip's own code), none in SenseHive's.
+
+The web pack now includes edge-redteam 0.3.0's injection attacks (SQL error disclosure, reflected
+script, template injection, encoded path traversal) against the dashboard.
