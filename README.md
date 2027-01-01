@@ -1067,7 +1067,7 @@ npm ci && npm run check                                 # built front end matche
 | -------- | ------- | --------- |
 | CI | Every pull request and push to `main` | Regression tests on Python 3.9 to 3.13 against a real Mosquitto broker, paho-mqtt 1.x compatibility, browser UI test (phone to desktop, 67 to 200 % zoom, CSP violations), ruff, Bandit, pip-audit, front-end build check, CodeQL, wheel build + CLI smoke test, Docker build + container health check |
 | CD | Push to `main` | Full CI, then publishes `devprincekumar/sense-hive:edge` (amd64 + arm64) |
-| Red team | Every pull request and push to `main` | [edge-redteam](https://github.com/855princekumar/edge-redteam) web pack against a disposable dashboard, mqtt pack against a login-required broker, the shared OWASP ZAP baseline |
+| Red team | Every pull request and push to `main` | [edge-redteam](https://github.com/855princekumar/edge-redteam) web pack (including injection attacks) against a disposable dashboard, mqtt pack against a login-required broker, tls pack (the real heartbeat link must refuse self-signed, expired and wrong-host certificates), a secret scan of the built Docker image, the shared OWASP ZAP baseline |
 | CD | Tag `vX.Y.Z` | Full CI and the release audit gate (`docs/audits/X.Y.Z.md` with zero open findings), then publishes `X.Y.Z`, `X.Y`, `latest`, `arm-pi-5`, updates the Docker Hub description, publishes `sensehive-iot` to PyPI and creates a GitHub release |
 
 **Security testing:** what the red team attacks, the latest real results and how to run it
