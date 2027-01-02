@@ -58,7 +58,10 @@ def test_react_is_bundled_locally_and_exposed_as_the_pages_expect():
     with open(os.path.join(ROOT, 'static', 'vendor', 'react.js'), encoding='utf-8') as fh:
         js = fh.read()
     assert 'window.React=' in js.replace(' ', '') and 'window.ReactDOM=' in js.replace(' ', '')
-    assert 'createRoot' in js and 'createPortal' in js and '19.3.0' in js
+    import json
+    with open(os.path.join(ROOT, '..', 'package.json'), encoding='utf-8') as fh:
+        react = json.load(fh)['devDependencies']['react']
+    assert 'createRoot' in js and 'createPortal' in js and react in js   # the bundle is the pinned React
     for page in ('index.html', 'login.html'):
         with open(os.path.join(ROOT, 'templates', page), encoding='utf-8') as fh:
             html = fh.read()
